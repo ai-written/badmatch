@@ -16,7 +16,9 @@
 8. **跨赛事避重**：同一批人连开三场，后面的赛事不重复前面用过的「同 4 人 + 同分组」对局，
    且每人场次仍然相等（跨赛事历史只影响打分）
 9. **重排赛程**：**只允许一场都没开打时**用（有比赛在打/已打完必须被 400 拦下），
-   用完全部换新、每人场次仍相等、写回真实总场次、被取消场次的在任裁判收到「请重新认领」通知
+   用完全部换新、每人场次仍相等、写回真实总场次；换完要给**在场全员 + 房主**各发一条
+   `schedule_rescheduled` 站内消息（被卸任裁判的「请重新认领」并进同一条），
+   没报名/已退赛/被禁用的账号与操作者本人都不发
 10. **开赛洗牌**：同一批人、同样报名顺序连开 4 场，第一场不该总是一个（名单顺序真随机打散过），
     且审计里必须记下 `shuffle_seed`（随机可追溯）
 11. **分配裁判是均衡轮转**：优先挑本赛事已安排执裁最少的人、并列才随机 ——
@@ -993,9 +995,9 @@ async def check_reschedule():
 
     这是「换一份赛程」这条路的真库不变量（pytest 那套不连库测不到）：除了删轮次重建，
     还要保证已开打的赛事被硬拦（不能把在打/已打完的比赛删掉）、写回真实总场次、
-    并把被取消场次的在任裁判通知到。
+    并把新赛程通知到**在场全员 + 房主**（被卸任的裁判把「请重新认领」并进同一条）。
     """
-    print("\n8) 重排赛程：没开打才能用，用完全部换新、裁判被通知")
+    print("\n8) 重排赛程：没开打才能用，用完全部换新、全员被通知")
     from app.api.engine_api import reschedule_schedule
 
     admin, ids = await mk_users("resch", 8)
@@ -1060,13 +1062,102 @@ async def check_reschedule():
           (res["replaced_matches"], len(pending_before)))
     check("被取消场次的在任裁判收到通知（1 人）",
           res["released_referees"] == 1, res["released_referees"])
+    # 站内消息：在场全员各一条 schedule_rescheduled，被卸任的裁判把「请重新认领」
+    # 并进**同一条**（拆两条 = 同一个人为同一个事件收两条）。以前只有裁判收得到，
+    # 其他选手只能靠"下次打开赛程页"才发现对阵全变了。
     async with Session() as s:
         notes = (await s.execute(select(Notification).where(
             Notification.tournament_id == tid,
-            Notification.type == "schedule_changed"))).scalars().all()
-    check("通知内容说清「请重新认领」",
-          len(notes) == 1 and "重新认领" in notes[0].message,
-          [n.message for n in notes])
+            Notification.type == "schedule_rescheduled"))).scalars().all()
+        legacy = (await s.execute(select(func.count(Notification.id)).where(
+            Notification.tournament_id == tid,
+            Notification.type == "schedule_changed"))).scalar() or 0
+    by_user: dict[int, list[str]] = {}
+    for nd in notes:
+        by_user.setdefault(nd.user_id, []).append(nd.message)
+    check("在场 8 人都收到「赛程已重排」通知，且每人只有一条",
+          set(by_user) == set(ids) and all(len(v) == 1 for v in by_user.values()),
+          {k: len(v) for k, v in by_user.items()})
+    check("操作者（也是房主）自己不收通知", admin not in by_user, sorted(by_user))
+    check("被卸任的裁判在同一条消息里追加「请重新认领」",
+          "重新认领" in (by_user.get(ids[0]) or [""])[0], by_user.get(ids[0]))
+    check("其他选手的消息不提裁判（只讲赛程变了）",
+          all("重新认领" not in m for uid, v in by_user.items() if uid != ids[0]
+              for m in v), {uid: v for uid, v in by_user.items() if uid != ids[0]})
+    check("通知里写清了「谁重排的」+「旧赛程作废」",
+          bool(notes) and all("已被房主重排" in m and "已作废" in m
+                              for v in by_user.values() for m in v),
+          notes[0].message if notes else None)
+    check("不再单独发旧口径的「裁判被取消」消息（没有重复通知）",
+          legacy == 0, legacy)
+
+    # 3) 房主不在名单里（管理员帮别人建房、房主自己不参赛）：他也要收到通知。
+    #    建房者不会自动报名，只取"在场名单"就会漏掉他 —— 而他最该知道赛程被换了。
+    other_host, other_ids = await mk_users("resch-host", 8)
+    tid2 = await seed_ongoing(other_host, other_ids, total=14)
+    async with Session() as s:
+        await reschedule_schedule(tournament_id=tid2, request=fake_request(),
+                                  user=await s.get(User, admin), db=s)
+    async with Session() as s:
+        n2 = (await s.execute(select(Notification).where(
+            Notification.tournament_id == tid2,
+            Notification.type == "schedule_rescheduled"))).scalars().all()
+    receivers2 = {nd.user_id for nd in n2}
+    check("房主不在在场名单里也要收到通知（8 名选手 + 房主）",
+          receivers2 == set(other_ids) | {other_host}, sorted(receivers2))
+    check("管理员代重排时文案写「管理员」（不是「房主」）",
+          bool(n2) and all("已被管理员重排" in nd.message for nd in n2),
+          n2[0].message if n2 else None)
+    check("房主收到的通知也走同一条文案（不重复发）",
+          len([nd for nd in n2 if nd.user_id == other_host]) == 1,
+          [nd.message for nd in n2 if nd.user_id == other_host])
+
+    # 4) 收件人范围的反面：被禁用 / 已退赛的账号一律不收；房主同时是选手、
+    #    但不是操作者时（最常见的组合）只收一条。
+    host3, ids3 = await mk_users("resch-scope", 8, disabled=1)   # ids3[0] 账号已禁用
+    tid3 = await seed_ongoing(ids3[3], ids3, total=12)           # 房主是选手、不是操作者
+    async with Session() as s:
+        ps = (await s.execute(select(PlayerStats).where(
+            PlayerStats.tournament_id == tid3,
+            PlayerStats.user_id == ids3[1]))).scalar_one()
+        ps.is_active = False                                     # ids3[1] 退赛
+        await s.commit()
+    async with Session() as s:
+        await reschedule_schedule(tournament_id=tid3, request=fake_request(),
+                                  user=await s.get(User, admin), db=s)
+    async with Session() as s:
+        n3 = (await s.execute(select(Notification).where(
+            Notification.tournament_id == tid3,
+            Notification.type == "schedule_rescheduled"))).scalars().all()
+    receivers3 = {nd.user_id for nd in n3}
+    # 剩下的 6 人：8 − 1 个被禁用 − 1 个退赛
+    check("被禁用 / 已退赛的账号不收「赛程已重排」通知",
+          receivers3 == set(ids3) - {ids3[0], ids3[1]}, sorted(receivers3))
+    check("房主同时是选手、但不是操作者：只收一条",
+          len([nd for nd in n3 if nd.user_id == ids3[3]]) == 1,
+          [nd.message for nd in n3 if nd.user_id == ids3[3]])
+
+    # 5) 房主已被禁用（禁用时找不到可用候选人，房主会留在原处）：他登录不进来，
+    #    不该再给他发一条永远看不到的消息。
+    dead_host, dead_ids = await mk_users("resch-deadhost", 8)
+    async with Session() as s:
+        u = await s.get(User, dead_host)
+        u.is_active = False
+        await s.commit()
+    tid4 = await seed_ongoing(dead_host, dead_ids, total=14)
+    async with Session() as s:
+        await reschedule_schedule(tournament_id=tid4, request=fake_request(),
+                                  user=await s.get(User, admin), db=s)
+    async with Session() as s:
+        n4 = (await s.execute(select(Notification).where(
+            Notification.tournament_id == tid4,
+            Notification.type == "schedule_rescheduled"))).scalars().all()
+    check("房主已被禁用时不再给他发（登录不进来，发了也看不到）",
+          dead_host not in {nd.user_id for nd in n4},
+          sorted(nd.user_id for nd in n4))
+    check("房主被禁用不影响其余在场选手收到通知",
+          {nd.user_id for nd in n4} == set(dead_ids), sorted(nd.user_id for nd in n4))
+
     resched_audits = [a for a in AUDITS if a.get("action") == "tournament_reschedule"]
     check("重排审计里也记了 shuffle_seed（与开赛同一个口径）",
           bool(resched_audits)

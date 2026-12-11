@@ -799,6 +799,10 @@ async def reschedule_schedule(
 
     避重历史照旧：这份旧赛程（玩家已经看过那些对局）+ 最近 3 场赛事（见
     RECENT_EVENT_HISTORY）都算"用过的"，新的一份尽量避开它们。
+
+    通知：**在场全员 + 房主**各收一条 `schedule_rescheduled` 站内消息（原对阵与
+    场次编号已作废，请重新查看赛程）；其中被卸任的裁判在同一条消息里追加「请重新
+    认领」。没报名/已退赛/被禁用的账号不在通知范围内，操作者自己也不发。
     """
     t = await db.execute(
         select(Tournament).where(Tournament.id == tournament_id)
@@ -947,13 +951,55 @@ async def reschedule_schedule(
                 time_slot_id=slot_id,
             ))
 
-    for ref_id in released_referees:
-        db.add(Notification(
-            user_id=ref_id,
+    # 站内消息：**在场全员**都要知道（以前只通知被卸任的裁判，其他人只能靠"下次打开
+    # 赛程页才发现对阵全变了"，记住了旧场次编号的人会直接误场）。每人一条、按人合并
+    # （不按场次发：一次重排是整份赛程，逐场发会把人刷屏）。
+    #
+    # 文案里点名"谁排的"用**角色词**而不是用户名：与 registration_removed 等既有文案
+    # 同一口径（房主/管理员），成员要的是"该找谁问"，不是某个 username 的字面。
+    actor_label = "房主" if tournament.creator_id == user.id else "管理员"
+    notice_head = (f"赛事「{tournament.title}」的赛程已被{actor_label}重排，"
+                   "原对阵与场次编号已作废")
+    notice = notice_head + "，请重新查看赛程。"
+    # 被卸任的裁判必须把"请重新认领"并进**同一条**消息：拆成两条 = 同一个人为同一个
+    # 事件收到两条通知。而裁判池就来自 _active_player_ids（见 referee.auto_assign_referees），
+    # 所以他本来就已经在收件人里。
+    referee_notice = notice_head + "；您之前认领的裁判场次也已取消，请重新认领。"
+
+    # 收件人 = 在场名单 ∪ 房主 ∪ 被卸任的裁判 − 操作者自己：
+    #   · 在场名单（PlayerStats.is_active 且账号未禁用）——没报名/已退赛/被禁用的账号
+    #     根本不在里面，天然不会收到；
+    #   · 房主：建房者不会自动报名（见 tournaments._create_tournament），"管理员帮某人
+    #     建房、房主自己不参赛"时他不在名单里，却最该知道赛程被换了（退赛重排给房主
+    #     发提醒也是这个口径）。他若已被禁用就跳过：`_transfer_ownership_from` 找不到
+    #     可用候选人时会把房主留在原处，那种账号登录不进来，发了也永远看不到；
+    #   · 被卸任的裁判：正常情况下必然已在名单里，这里再并一次纯属兜底 —— 万一哪天
+    #     裁判池不再来自在场名单（数据不一致/规则变了），"请重新认领"也不能静默漏掉；
+    #   · 减掉操作者自己：自己点的不必通知自己（与其他通知的 is_self 口径一致）。
+    recipients: set[int] = set(players) | released_referees
+    if (tournament.creator_id not in recipients
+            and tournament.creator_id != user.id
+            and (await db.execute(
+                select(User.is_active).where(User.id == tournament.creator_id)
+            )).scalar()):
+        recipients.add(tournament.creator_id)
+    recipients.discard(user.id)
+
+    # 每次重排各发一条：**不做"覆盖上一条未读"的合并**。试过那样省消息，但会丢信息 ——
+    # 第一次被卸任的裁判收到的是「…请重新认领」，第二次重排时新赛程还没有裁判
+    # （released_referees 变空），那条带"请重新认领"的未读会被这条普通文案顶掉。
+    # 连续快速重排时多几条同样的消息，比让成员漏掉"要重新认领"更划算。
+    db.add_all([
+        Notification(
+            user_id=uid,
             tournament_id=tournament_id,
-            type="schedule_changed",
-            message="赛事赛程已重排，您之前认领的裁判场次已取消，请重新认领。",
-        ))
+            # 与裁判那类 schedule_changed 分开：这条是"赛程换了"，不是"你的裁判没了"，
+            # 混在一个 type 里以后想分别统计/分别设开关就只能靠 message 文本匹配。
+            type="schedule_rescheduled",
+            message=referee_notice if uid in released_referees else notice,
+        )
+        for uid in sorted(recipients)
+    ])
 
     # 写回真实总场次（正常情况下就等于 M：一场都没开打，全部场次都是这次排出来的）。
     # 仍然按库里的真实行数写，是为了万一将来放开"允许重排已开打的赛事"时这里不用改。
@@ -971,6 +1017,8 @@ async def reschedule_schedule(
         detail={"players": n, "matches": M, "replaced_matches": replaced_matches,
                 "replaced_rounds": replaced_rounds,
                 "released_referees": len(released_referees),
+                # 收到「赛程已重排」站内消息的人数（在场全员 + 房主 − 操作者）
+                "notified": len(recipients),
                 "total_matches": tournament.total_matches,
                 # 混双赛事重排后仍然是混双（人没变）
                 "mixed_doubles": mixed_doubles,
