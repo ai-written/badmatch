@@ -529,7 +529,8 @@ async function fetchOptions(opts: { preserveTotal?: boolean } = {}) {
   if (n < 4) return
   try {
     // 场地数一并传：上限按场地数分档（1 片 30 / 2 片 60 / 3 片 100）。
-    // 空场地行不算（buildCourts 提交时会过滤掉），所以最少按 1 片算。
+    // 与 filledCourtCount 同口径：≥2 行时每一行都算一片（空名字提交时会补默认场地号）；
+    // 单行且没填 = 单场地，这里最少按 1 片传。
     const courts = Math.max(1, filledCourtCount.value)
     const res = await api.get(`/tournaments/match-options/${n}?courts=${courts}`)
     matchOptions.value = res.data.options || []
