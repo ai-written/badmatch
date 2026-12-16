@@ -15,7 +15,9 @@
         <van-field v-model="form.title" label="赛事名称" placeholder="请输入赛事名称" required :rules="[{ required: true, message: '请输入赛事名称' }]" />
         <van-field v-model="form.location" label="地点" placeholder="比赛地点" />
         <!-- 场地号：一行 = 一片场地。**行数就是同一时刻开几场**（2 行 = 两片场地同时开打）。
-             每片场地至少 5 人（4 人上场 + 至少 1 人场下当裁判），人数不够时不给加行。 -->
+             每片场地至少 5 人（4 人上场 + 至少 1 人场下当裁判），人数不够时不给加行。
+             多行时没填名字的行提交时自动补默认场地号（1号场 / 2号场）；只有一行且没填
+             才是老的单场地赛事（不建场地行）。 -->
         <van-field
           v-for="(c, i) in form.courts"
           :key="i"
@@ -273,8 +275,18 @@ const form = reactive({
 // 每片场地至少 5 人（4 人上场 + 至少 1 人场下执裁），最多 3 片。
 const MIN_PLAYERS_PER_COURT = 5
 const MAX_COURTS = 3
-/** 已经填了名字的场地数（空行不算） */
-const filledCourtCount = computed(() => form.courts.filter(c => (c || '').trim()).length)
+/**
+ * 实际按几片场地算（决定总场次上限与开赛校验）：
+ *  - ≥2 行：**每一行都算一片** —— 界面就是「一行 = 一片场地」，用户点了「添加场地」
+ *    就该按多场地算上限；没填名字的行提交时自动补默认场地号（见 buildCourts）。
+ *    （原先只数填了名字的行：点完「添加场地」没填名字时仍按 1 片算、上限 30，
+ *    看着像「多场地还是只能选到 30 场」。）
+ *  - 只有一行：填了名字才 1 片；没填 = 老的单场地赛事（不建 Court 行、界面不显示场地标签）。
+ */
+const filledCourtCount = computed(() => {
+  if (form.courts.length >= 2) return form.courts.length
+  return (form.courts[0] || '').trim() ? 1 : 0
+})
 const canAddCourt = computed(() => {
   const next = form.courts.length + 1
   if (next > MAX_COURTS) return false
@@ -302,6 +314,9 @@ const multiCourtTierHint = computed(() => {
 function addCourt() {
   if (!canAddCourt.value) return
   form.courts.push('')
+  // 行数 = 场地数：加了场地就要按新的场地数重拉档位（上限 1 片 30 / 2 片 60 / 3 片 100），
+  // 否则档位还停在上一次（1 片）的 30 场
+  fetchOptions({ preserveTotal: true })
 }
 function removeCourt(i: number) {
   if (form.courts.length <= 1) return
@@ -561,8 +576,11 @@ function clean(val: any) { return val === '' || val == null ? null : val }
  * 顺序靠 sort_order 保住；比赛从不引用 court_id，所以删重建是安全的）。
  */
 function buildCourts(start: string, end: string) {
-  const names = form.courts.map(c => (c || '').trim()).filter(Boolean)
-  if (!names.length) return []
+  // 只有一行且没填名字 = 老的单场地赛事（不建 Court 行，界面不显示场地标签）
+  if (form.courts.length <= 1 && !(form.courts[0] || '').trim()) return []
+  // 多行时空名字的行补默认场地号：行数 = 场地数 要与实际提交的 Court 行一致，
+  // 否则「选了 2 片场地的 60 场」提交上去只有 1 片（还被后端 400 拦）
+  const names = form.courts.map((c, i) => (c || '').trim() || `${i + 1}号场`)
   const slot = [{ start_time: start.slice(11), end_time: end.slice(11) }]
   return names.map((name, i) => ({
     name,
