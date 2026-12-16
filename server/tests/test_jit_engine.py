@@ -1,4 +1,4 @@
-"""「优先场地」模式的对局挑选（纯逻辑）单测。
+"""「边打边排」模式的对局挑选（纯逻辑）单测。
 
 盯的是三条与产品约定一致的行为：
 1. 凑不齐 4 个**空闲**的人 / 都打满了 → 不排（场地宁可空着，也不硬塞已打满的人）；
@@ -123,7 +123,7 @@ def test_schedule_mode_falls_back_for_single_court():
 def test_schedule_mode_defaults_to_balanced_for_multi_court():
     from app.api.tournaments import _resolve_schedule_mode
     assert _resolve_schedule_mode("court_first", ["A1", "A2"]) == "court_first"
-    # 不传（老客户端 / 老脚本）也按默认走：优先公平性
+    # 不传（老客户端 / 老脚本）也按默认走：完整赛程
     assert _resolve_schedule_mode(None, ["A1", "A2"]) == "balanced"
 
 

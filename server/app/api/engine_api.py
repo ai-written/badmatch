@@ -213,7 +213,7 @@ async def start_tournament(
     use_rounds, per_round = await _round_engine_plan(
         db, tournament_id, len(player_ids), roster_size=len(player_ids))
 
-    # 「优先场地」模式（court_first）：**不排完整赛程**，只生成"当前这一批"
+    # 「边打边排」模式（court_first）：**不排完整赛程**，只生成"当前这一批"
     # （= 场地数那么多场）。之后每打完一场由 update_score 补一场（见 core/jit_schedule）。
     # 代价（产品上已确认）：看不到完整赛程、搭档重复多一些、每人场次允许差 1 场。
     if tournament.schedule_mode == "court_first" and use_rounds:
@@ -659,7 +659,7 @@ async def add_matches(
         mixed_doubles = mixed_doubles_available(add_genders)
         tournament.mixed_doubles = mixed_doubles
 
-    # 「优先场地」模式：没有"要不要重排"的问题 —— 只是把**计划场次**调大，
+    # 「边打边排」模式：没有"要不要重排"的问题 —— 只是把**计划场次**调大，
     # 之后每打完一场，补排（core/jit_schedule.jit_fill）会按新配额自然多排几场。
     if tournament.schedule_mode == "court_first":
         plan = tournament.plan_total_matches or tournament.total_matches or current
@@ -1381,7 +1381,7 @@ async def withdraw_player(
     new_rounds_data: list = []
     reschedule_history_level = None
     if tournament.schedule_mode == "court_first":
-        # 「优先场地」模式：本来就只有一两场待打，退赛不需要重排赛程 ——
+        # 「边打边排」模式：本来就只有一两场待打，退赛不需要重排赛程 ——
         # 删掉含退赛者的待打场次（上面已经删了）之后，按新人数直接补排即可。
         await jit_fill(db, tournament)
     elif new_M > 0:
@@ -1481,7 +1481,7 @@ async def withdraw_player(
 
     # 把真实总场次写回 tournaments.total_matches（详情页「共 N 场」用它）：
     # 重排只删「未开打」的轮次、已结束的比赛保留着，所以它既不等于 new_M，也不等于计划值。
-    # 例外是「优先场地」模式：那边库里永远只有"当前这一批"场次（其余还没排），
+    # 例外是「边打边排」模式：那边库里永远只有"当前这一批"场次（其余还没排），
     # 写成真实行数会让详情页显示"共 2 场"，所以保持计划值不变。
     if tournament.schedule_mode != "court_first":
         tournament.total_matches = (await db.execute(

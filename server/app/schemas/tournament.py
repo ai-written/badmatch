@@ -74,10 +74,10 @@ class TournamentCreate(BaseModel):
     courts: list[CourtCreate] = []
     preselect_player_ids: list[int] = []
     # 排赛模式（多场地赛事才有意义；1 片场地 / 8 人及以下时服务端一律按 balanced 处理）：
-    #   balanced    优先公平性：开赛时一次性排完整赛程（每人场次严格相等、搭档/对手尽量不重复）
-    #   court_first 优先场地：开赛不排赛程，**打完一场现场排下一场**，场地不空等
+    #   balanced    完整赛程：开赛时一次性排好全部赛程（每人场次严格相等、搭档/对手尽量不重复）
+    #   court_first 边打边排：开赛不排赛程，**打完一场现场排下一场**，场地不空等
     #               （代价：看不到完整赛程、搭档重复会多些、每人场次允许差 1 场）
-    # 默认「优先公平性」：每人场次严格相等、重复更少、开赛即可看到完整赛程。
+    # 默认「完整赛程」：每人场次严格相等、重复更少、开赛即可看到完整赛程。
     # 1 片场地 / 8 人及以下时服务端会回落成 balanced（见 tournaments._resolve_schedule_mode）
     schedule_mode: Literal["balanced", "court_first"] = "balanced"
 
@@ -138,7 +138,7 @@ class TournamentBrief(BaseModel):
     total_matches: int | None = None
     points_to_win: int = 11
     registration_open_at: datetime | None = None
-    # 排赛模式：balanced 优先公平性 / court_first 优先场地
+    # 排赛模式：balanced 完整赛程 / court_first 边打边排
     schedule_mode: str = "balanced"
     created_at: str
 
@@ -175,7 +175,7 @@ class TournamentDetail(BaseModel):
     total_matches: int | None = None
     points_to_win: int = 11
     registration_open_at: datetime | None = None
-    # 排赛模式：balanced 优先公平性 / court_first 优先场地（见 models/tournament.py）
+    # 排赛模式：balanced 完整赛程 / court_first 边打边排（见 models/tournament.py）
     schedule_mode: str = "balanced"
     # 混双模式（每场搭档一男一女）：开赛时选定，见 models/tournament.py。
     # 这里给的是**有效值**（库里标记 且 当下男女仍相等、每人都设置了性别才为 True），

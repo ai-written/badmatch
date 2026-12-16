@@ -220,12 +220,12 @@ async def phase_legacy(c, auth, players):
 
 
 async def phase_court_first(c, auth, players):
-    """「优先场地」模式：开赛只排一批，打完一场自动补一场（场地不空等）。"""
-    print("== D. 12 人 2 片场地：优先场地（边打边排）==")
-    tid, rounds, _ = await create_and_start(c, auth, players[:12], 2, 36, "优先场地冒烟",
+    """「边打边排」模式：开赛只排一批，打完一场自动补一场（场地不空等）。"""
+    print("== D. 12 人 2 片场地：边打边排 ==")
+    tid, rounds, _ = await create_and_start(c, auth, players[:12], 2, 36, "边打边排冒烟",
                                             schedule_mode="court_first")
     assert len(rounds) == 2, ("开赛只该排一批（= 场地数）", len(rounds))
-    assert all(r["is_current"] for r in rounds), "优先场地模式下未打完的都是当前批次"
+    assert all(r["is_current"] for r in rounds), "边打边排模式下未打完的都是当前批次"
     print(f"   开赛首排 {len(rounds)} 场（不排完整赛程）")
 
     for i in range(4):

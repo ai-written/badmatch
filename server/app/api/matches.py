@@ -148,7 +148,7 @@ async def list_rounds(
     rounds = result.scalars().all()
 
     # 读取赛事状态：已结束时前端据此把整页置为只读（这里不抛错，只用于展示）。
-    # 顺带取 schedule_mode（排赛模式）：court_first（优先场地）下每一场"当前都是要打的"，
+    # 顺带取 schedule_mode（排赛模式）：court_first（边打边排）下每一场"当前都是要打的"，
     # is_current 得整片标上 —— 那边没有"轮"的概念，一轮就是一场。
     # 只取这两列 —— 整行 ORM 会把赛事的 5 个 selectin 集合也一起拉回来。
     status_row = await db.execute(
@@ -175,7 +175,7 @@ async def list_rounds(
 
     bye_map = await _get_bye_players(rounds, db)
     # 当前批次：按"有未打完场次的轮次"（升序）和"有进行中场次的轮次"算出来，见 _current_round_ids。
-    # 「优先场地」模式没有轮的概念（一轮一场），正在打 + 待打的**都是**当前批次。
+    # 「边打边排」模式没有轮的概念（一轮一场），正在打 + 待打的**都是**当前批次。
     live_round_ids = [r.id for r in rounds
                       if any(m.status != MatchStatus.FINISHED
                              for m in matches_by_round.get(r.id, []))]
@@ -358,7 +358,7 @@ async def update_score(
             raise HTTPException(status_code=400, detail="比分相同，无法结束")
         winner = m.pairing_a_id if sa > sb else m.pairing_b_id
         await _finalize_match(m, winner, db, previous=previous)
-        # 「优先场地」模式：这一场打完了，立刻补排下一场 —— 场地不空等正是这个模式的意义。
+        # 「边打边排」模式：这一场打完了，立刻补排下一场 —— 场地不空等正是这个模式的意义。
         # 必须在 _maybe_finish_tournament 之前：补完之后才判断"是不是所有场次都打完了"。
         # `previous` 非空 = 这是在**修正一场已经结束的比赛**（改比分再结束一次），
         # 那种情况不能补排：否则管理员改个比分会凭空多出一场比赛。
@@ -940,7 +940,7 @@ async def _maybe_finish_tournament(tournament_id: int, db: AsyncSession, user=No
     if (remaining.scalar() or 0) > 0:
         return
     tournament.status = TournamentStatus.FINISHED
-    # 「优先场地」模式实际打出来的场次可能和计划差 1~2 场（尾段凑不齐 4 个还没打满的人就收尾），
+    # 「边打边排」模式实际打出来的场次可能和计划差 1~2 场（尾段凑不齐 4 个还没打满的人就收尾），
     # 详情页「共 N 场」写计划值会误导，所以收尾时按真实行数回写一次。
     # 其它模式不动（那边的 total_matches 由重排/追加各自维护）。
     if (tournament.schedule_mode or "balanced") == "court_first":

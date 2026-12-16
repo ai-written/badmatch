@@ -142,7 +142,7 @@ def test_round_engine_mixed_rejects_unequal_roster():
                                 genders=_genders(players, 7))     # 7 男 5 女
 
 
-# ---- 4. JIT（优先场地，边打边排）----
+# ---- 4. JIT（边打边排）----
 
 def test_jit_mixed_picks_one_man_one_woman_per_team():
     players = list(range(1, 9))
@@ -448,4 +448,3 @@ def test_start_without_mixed_does_not_query_genders():
     assert exc.value.status_code == 400
     assert "场地" in exc.value.detail
     assert db.count == 4, "只该查 4 次（赛事/禁用报名/报名/场地数），不该插进性别查询"
-

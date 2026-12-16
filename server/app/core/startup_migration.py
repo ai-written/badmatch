@@ -309,11 +309,11 @@ async def run_startup_migrations(conn: AsyncConnection) -> None:
         )
         await conn.execute(text("UPDATE tournaments SET plan_total_matches = total_matches"))
 
-    # 排赛模式（多场地赛事用）：'balanced' 优先公平性（默认）/ 'court_first' 优先场地。
+    # 排赛模式（多场地赛事用）：'balanced' 完整赛程（默认）/ 'court_first' 边打边排。
     #
     # 注意 PostgreSQL 的语义：`ADD COLUMN ... NOT NULL DEFAULT x` 会把**已有的每一行**
     # 都填成 x。老赛事没有"选过模式"，必须回填 'balanced'（踩过：早期用 court_first
-    # 加列/改默认值，上线后所有历史赛事都被标成"优先场地"，单场地老赛事的分组页上
+    # 加列/改默认值，上线后所有历史赛事都被标成"边打边排"，单场地老赛事的分组页上
     # 于是挂出了"打完一场自动排下一场"的提示）。
     if await _table_exists(conn, "tournaments"):
         if not await _column_exists(conn, "tournaments", "schedule_mode"):
@@ -332,8 +332,8 @@ async def run_startup_migrations(conn: AsyncConnection) -> None:
         )
 
         # 一次性纠正上面那次错误回填留下的数据（幂等，靠数据本身的特征判断，不需要额外标记表）：
-        # 「优先场地」赛事一定是多场地，且**每轮只有 1 场**（见 core/jit_schedule：一轮一场）。
-        # 因此下面两类都不可能是优先场地赛事：
+        # 「边打边排」赛事一定是多场地，且**每轮只有 1 场**（见 core/jit_schedule：一轮一场）。
+        # 因此下面两类都不可能是边打边排赛事：
         #   · 场地数 < 2（单场地本来就没得选，服务端也会强制回落 balanced）；
         #   · 存在"一轮里 ≥2 场"的轮次（那是完整赛程排出来的样子）。
         await conn.execute(

@@ -38,7 +38,7 @@
             <van-icon name="plus" /> 添加场地
           </button>
         </div>
-        <!-- 排赛模式：只有多场地才有意义（1 片场地时服务端会强制按"优先公平性"处理） -->
+        <!-- 排赛模式：只有多场地才有意义（1 片场地时服务端会强制按"完整赛程"处理） -->
         <template v-if="filledCourtCount >= 2">
           <van-field label="排赛模式">
             <template #input>
@@ -46,11 +46,11 @@
                 <span
                   class="mode-chip" :class="{ on: form.schedule_mode === 'balanced' }"
                   @click="form.schedule_mode = 'balanced'"
-                >优先公平性</span>
+                >完整赛程</span>
                 <span
                   class="mode-chip" :class="{ on: form.schedule_mode === 'court_first' }"
                   @click="form.schedule_mode = 'court_first'"
-                >优先场地</span>
+                >边打边排</span>
               </div>
             </template>
           </van-field>
@@ -259,8 +259,8 @@ const form = reactive({
   // 场地：一行一片。**行数 = 同一时刻开几场**（2 行 = 两片场地同时开打，
   // 排程会按"轮级构造"排：每轮上 8 人、剩下的人轮空/执裁）。
   courts: [''] as string[],
-  // 排赛模式：balanced 优先公平性 / court_first 优先场地（仅多场地时可选）
-  // 默认「优先公平性」：每人场次严格相等、重复更少、能看到完整赛程
+  // 排赛模式：balanced 完整赛程 / court_first 边打边排（仅多场地时可选）
+  // 默认「完整赛程」：每人场次严格相等、重复更少、能看到全部赛程
   schedule_mode: 'balanced' as 'balanced' | 'court_first',
   start_date: '',
   end_date: '',
