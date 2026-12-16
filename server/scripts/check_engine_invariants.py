@@ -856,20 +856,21 @@ async def check_in_event_opponent_balance():
         check(f"第 {idx} 场（8 人 14 场）：每对搭档恰好 1 次", set(pv) == {1}, dict(pv))
         check(f"第 {idx} 场（8 人 14 场）：每对对手恰好相遇 2 次", set(ov) == {2}, dict(ov))
 
-    # 12 人 33 场：结构上做不到"人人 2 次"，但不带历史的最优极差就是 3
+    # 12 人 30 场（1 片场地的总场次上限就是 30）：结构上做不到"人人 2 次"，
+    # 但不带历史的最优极差仍 ≤3
     admin2, ids2 = await mk_users("fair12", 12)
     tid2 = await seed_open(admin2, ids2)
     async with Session() as s:
         await start_tournament(tournament_id=tid2, request=fake_request(),
-                               body=StartRequest(total_matches=33),
+                               body=StartRequest(total_matches=30),
                                user=await s.get(User, admin2), db=s)
     _partners2, opponents2 = await pair_counts(tid2)
     pairs2 = [tuple(sorted((a, b))) for i, a in enumerate(ids2) for b in ids2[i + 1:]]
     vals = [opponents2.get(p, 0) for p in pairs2]
-    check("12 人 33 场：对手次数极差 ≤3", max(vals) - min(vals) <= 3,
+    check("12 人 30 场：对手次数极差 ≤3", max(vals) - min(vals) <= 3,
           (max(vals), min(vals), dict(Counter(vals))))
     app2 = await appearances(tid2)
-    check("12 人 33 场：每人场次相等（各 11 场）", set(app2.values()) == {11}, dict(app2))
+    check("12 人 30 场：每人场次相等（各 10 场）", set(app2.values()) == {10}, dict(app2))
 
 
 async def check_referee_balance():

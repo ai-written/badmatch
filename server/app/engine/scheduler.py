@@ -704,6 +704,29 @@ def matches_per_round(num_players: int, courts: int) -> int:
     return max(1, court_count_effective(num_players, courts))
 
 
+# 总场次上限按**场地数**分档：1 片 30、2 片 60、3 片 100（最多 3 片，见
+# tournaments.MAX_COURTS）。场地越多，一轮能同时开的场次越多、一晚能打的
+# 总场次也越多；1 片场地沿用老口径 30 场。硬上限仍是 100（与 API schema 的
+# `le=100` 一致）。
+TOTAL_MATCHES_CAP_BY_COURTS = {1: 30, 2: 60, 3: 100}
+MAX_TOTAL_MATCHES = TOTAL_MATCHES_CAP_BY_COURTS[3]
+
+
+def max_total_matches(courts: int) -> int:
+    """这个赛事的总场次上限（按登记的场地数分档）。
+
+    0 片（没填场地号 / 老数据）按 1 片算；超过 3 片按硬上限 100 算
+    （正常创建时已被 `MAX_COURTS` 拦掉，这里只是不抛异常）。
+
+    创建/编辑校验、开赛校验、追加比赛、可选档位列表都必须走这一个函数 ——
+    否则会出现「界面能选、提交被拒」或者反过来。
+    """
+    c = int(courts or 0)
+    if c <= 1:
+        return TOTAL_MATCHES_CAP_BY_COURTS[1]
+    return TOTAL_MATCHES_CAP_BY_COURTS.get(c, MAX_TOTAL_MATCHES)
+
+
 def _three_splits(idx4):
     """4 个人（下标）怎么分成两队 —— 3 种分法全都要评估。
 

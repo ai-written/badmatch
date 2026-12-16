@@ -903,7 +903,9 @@ async function fetchMatchOptionsForStart() {
   const n = tournament.value?.registered_count || 0
   if (n < 4) return
   try {
-    const res = await api.get(`/tournaments/match-options/${n}`)
+    // 场地数一并传：总场次上限按场地数分档（1 片 30 / 2 片 60 / 3 片 100）
+    const courts = Math.max(1, tournament.value?.courts?.length || 0)
+    const res = await api.get(`/tournaments/match-options/${n}?courts=${courts}`)
     matchOptions.value = res.data.options || []
   } catch {}
 }

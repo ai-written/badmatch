@@ -24,14 +24,11 @@ from app.engine.scheduler import (
     generate_schedule, generate_round_schedule, compute_match_count, compute_rounds,
     shuffle_sides, fairness_step, nearest_valid_total, floor_valid_total,
     matches_per_round, use_round_engine, PLAYERS_PER_COURT, courts_allowed,
-    mixed_doubles_available,
+    mixed_doubles_available, max_total_matches,
     _pair_key, _match_key,
 )
 
 logger = logging.getLogger(__name__)
-
-# 总场次上限：与开赛时的校验同一个数（原先是硬编码两处，追加比赛也要用同一个上限）
-MAX_TOTAL_MATCHES = 100
 
 # 跨赛事避重：新排赛程时把「本赛事已排的」+「**最近几场赛事**的」搭档/对手/对局统计
 # 一起当历史喂给排程器，让本周尽量不出现上周打过的「同 4 人 + 同分组」对局。
@@ -173,12 +170,15 @@ async def start_tournament(
     # 库里可能是「创建时按旧人数钉下的场次」，报名人数变化后就不整除了，
     # 直接拿去排程会抛异常（未捕获 → 500 → 赛事永远开不起来），
     # 这里与 withdraw 的重排逻辑保持一致：不整除就按当前人数重算。
+    # 上限按**场地数**分档（1 片 30 / 2 片 60 / 3 片 100），与创建/编辑/追加同一个来源。
+    total_cap = max_total_matches(courts_count)
     if body and body.total_matches is not None:
         requested = body.total_matches
-        if requested < 1 or requested > MAX_TOTAL_MATCHES or (4 * requested) % len(player_ids) != 0:
+        if requested < 1 or requested > total_cap or (4 * requested) % len(player_ids) != 0:
             raise HTTPException(
                 status_code=400,
-                detail=f"总场次需在 1-{MAX_TOTAL_MATCHES} 之间且保证每名选手场次相同",
+                detail=(f"总场次需在 1-{total_cap} 之间且保证每名选手场次相同"
+                        f"（当前 {max(1, courts_count)} 片场地）"),
             )
         tournament.total_matches = requested
         M = requested
@@ -186,7 +186,8 @@ async def start_tournament(
         # 存量值与当前人数不整除（报名人数变了、上限被改过、或库里的老数据）：
         # 取**离它最近**的合法档，而不是最小档 —— 用最小值会把「8 人 14 场」在
         # 人数变动后直接砍成 3 场（每人只打一场），用户看到的就是「场次没了」
-        M = nearest_valid_total(len(player_ids), tournament.total_matches)
+        M = nearest_valid_total(len(player_ids), tournament.total_matches,
+                                max_total=total_cap)
     else:
         # 从未设过总场次（直接调接口建的赛事）：按当前人数取最小可行场次
         M = compute_match_count(len(player_ids))
@@ -553,19 +554,23 @@ async def extra_match_options(
     n = len(players)
     # 「现有场次」按库里真实的 matches 行数算，不用 tournaments.total_matches：
     # 那个字段在退赛重排后不写回（重排只删未开打的轮次、已结束的保留），
-    # 拿它当前值会让弹层显示、100 场上限和审计里的数字都偏小
+    # 拿它当前值会让弹层显示、上限和审计里的数字都偏小
     current = (await db.execute(
         select(func.count(Match.id)).where(Match.tournament_id == tournament_id)
     )).scalar() or 0
+    courts_count = (await db.execute(
+        select(func.count(Court.id)).where(Court.tournament_id == tournament_id)
+    )).scalar() or 0
+    total_cap = max_total_matches(courts_count)
     if tournament.status != TournamentStatus.ONGOING or n < 4:
         return {"players": n, "step": 0, "current_total": current,
-                "remaining": 0, "options": []}
+                "remaining": 0, "max_total": total_cap, "options": []}
 
     step = fairness_step(n)
     options = []
     added = step
     # 最多给 10 个档位：8 人时 step=2，够选到 +20 场，再多也没人点
-    while current + added <= MAX_TOTAL_MATCHES and len(options) < 10:
+    while current + added <= total_cap and len(options) < 10:
         total = current + added
         options.append({
             "added": added,
@@ -580,7 +585,8 @@ async def extra_match_options(
         "players": n,
         "step": step,
         "current_total": current,
-        "remaining": max(0, MAX_TOTAL_MATCHES - current),
+        "remaining": max(0, total_cap - current),
+        "max_total": total_cap,
         "options": options,
     }
 
@@ -630,10 +636,15 @@ async def add_matches(
     current = (await db.execute(
         select(func.count(Match.id)).where(Match.tournament_id == tournament_id)
     )).scalar() or 0
-    if current + body.matches > MAX_TOTAL_MATCHES:
+    courts_count = (await db.execute(
+        select(func.count(Court.id)).where(Court.tournament_id == tournament_id)
+    )).scalar() or 0
+    total_cap = max_total_matches(courts_count)
+    if current + body.matches > total_cap:
         raise HTTPException(
             status_code=400,
-            detail=f"总场次上限 {MAX_TOTAL_MATCHES} 场（现有 {current} 场）",
+            detail=(f"{max(1, courts_count)} 片场地的总场次上限 {total_cap} 场"
+                    f"（现有 {current} 场）"),
         )
 
     # 混双（每场一男一女搭档）**在分流之前**复核一次，两条分支共用同一个结论：
@@ -653,10 +664,11 @@ async def add_matches(
     if tournament.schedule_mode == "court_first":
         plan = tournament.plan_total_matches or tournament.total_matches or current
         new_plan = plan + body.matches
-        if new_plan > MAX_TOTAL_MATCHES:
+        if new_plan > total_cap:
             raise HTTPException(
                 status_code=400,
-                detail=f"总场次上限 {MAX_TOTAL_MATCHES} 场（计划 {plan} 场）",
+                detail=(f"{max(1, courts_count)} 片场地的总场次上限 {total_cap} 场"
+                        f"（计划 {plan} 场）"),
             )
         tournament.total_matches = new_plan
         tournament.plan_total_matches = new_plan
@@ -697,7 +709,7 @@ async def add_matches(
     added = body.matches
     # 多场地赛事（≥2 片场地、≥9 人）追加的比赛同样走轮级构造，每轮的 8 人互不重复
     use_rounds, per_round = await _round_engine_plan(db, tournament_id, n)
-    while current + added <= MAX_TOTAL_MATCHES:
+    while current + added <= total_cap:
         schedule, history_level = _try_schedule(
             players, added,
             ((partner_history, opponent_history, match_history),
@@ -882,9 +894,12 @@ async def reschedule_schedule(
         await db.execute(delete(Round).where(Round.id == r.id))
         replaced_rounds += 1
 
+    courts_count, _ = await _courts_and_roster(db, tournament_id)
+    total_cap = max_total_matches(courts_count)
     if tournament.total_matches:
-        # 与开赛同一口径：不整除时取**离原值最近**的合法档，别缩到最小档
-        M = nearest_valid_total(n, tournament.total_matches)
+        # 与开赛同一口径：不整除时取**离原值最近**的合法档，别缩到最小档；
+        # 同时受场地数分档上限约束（1 片 30 / 2 片 60 / 3 片 100）
+        M = nearest_valid_total(n, tournament.total_matches, max_total=total_cap)
     else:
         M = compute_match_count(n)
 
@@ -1350,7 +1365,11 @@ async def withdraw_player(
     plan_total = tournament.plan_total_matches or tournament.total_matches
     if plan_total:
         budget = max(0, plan_total - frozen_match_count)
-        new_M = floor_valid_total(remaining_count, budget)
+        # 同时受场地数分档上限约束（老数据 1 片场地计划 60 场时，退赛补排
+        # 也不该再超回 30 以上）
+        courts_count, _ = await _courts_and_roster(db, tournament_id)
+        new_M = floor_valid_total(remaining_count, budget,
+                                  max_total=max_total_matches(courts_count))
     else:
         # 从未设过计划场次（直接调接口建的赛事）：按剩余人数取最小可行档
         new_M = compute_match_count(remaining_count)

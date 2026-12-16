@@ -16,7 +16,7 @@ from app.core.websocket import manager
 from app.core.mailer import send_tournament_invite
 from app.engine.scheduler import (
     fairness_step, nearest_valid_total, PLAYERS_PER_COURT, courts_allowed,
-    mixed_doubles_counts_ok,
+    mixed_doubles_counts_ok, max_total_matches,
 )
 
 # 一个赛事最多支持几片场地同时开打（排程引擎里 2 片场地是全枚举最优解，
@@ -247,6 +247,26 @@ def _check_courts(courts, max_participants: int) -> None:
         )
 
 
+def _check_total_matches(total_matches: int | None, courts) -> None:
+    """总场次上限按**场地数**分档：1 片 30 / 2 片 60 / 3 片 100。
+
+    场地越多、一轮能同时开的场次越多，能打的总场次上限也越高；1 片场地沿用
+    原来的 30 场。未选总场次（None = 开赛时自动算）不拦。
+
+    创建/编辑、开赛、追加比赛、可选档位列表都走 `scheduler.max_total_matches`
+    同一个来源 —— 否则会出现「界面能选、提交被拒」。
+    """
+    if total_matches is None:
+        return
+    count = len(courts or [])
+    cap = max_total_matches(count)
+    if total_matches > cap:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{max(1, count)} 片场地的总场次上限为 {cap} 场",
+        )
+
+
 def _resolve_registration_open_at(data: TournamentCreate) -> datetime | None:
     """定时开放报名：启用时必须选择未来时间；未启用则一律立即开放。
 
@@ -265,7 +285,8 @@ def _resolve_registration_open_at(data: TournamentCreate) -> datetime | None:
     return None
 
 
-def _align_total_matches(max_participants: int, total_matches: int | None) -> int | None:
+def _align_total_matches(max_participants: int, total_matches: int | None,
+                         courts: int = 1) -> int | None:
     """把总场次对齐到「与人数相容」的合法值（None 原样返回 = 开赛时自动算）。
 
     「每人场次相同」要求 4M 能被人数整除。前端只从合法档位里选，正常不会送不合法值；
@@ -274,10 +295,14 @@ def _align_total_matches(max_participants: int, total_matches: int | None) -> in
     只能临时换档，用户就会看到「共 14 场」变成别的数字。与其等开赛才对，不如在写入
     这一刻就对齐 —— 规则与前端 blur 时重算完全一致：**取离原值最近的合法档**
     （`scheduler.nearest_valid_total`，并列取大）。
+
+    `courts` 是登记的场地数：合法档同时受它对应的上限约束（1 片 30 / 2 片 60 /
+    3 片 100）。老数据 / 直接调接口送来超上限的值也会被压到该场地的最大合法档。
     """
     if total_matches is None:
         return None
-    return nearest_valid_total(max_participants, total_matches)
+    return nearest_valid_total(max_participants, total_matches,
+                               max_total=max_total_matches(courts))
 
 
 async def _create_tournament(
@@ -289,6 +314,7 @@ async def _create_tournament(
 ) -> Tournament:
     _check_capacity(data.max_participants)
     _check_courts(data.courts, data.max_participants)
+    _check_total_matches(data.total_matches, data.courts)
     registration_open_at = _resolve_registration_open_at(data)
 
     preselected = list(dict.fromkeys(data.preselect_player_ids))
@@ -319,9 +345,11 @@ async def _create_tournament(
         start_date=data.start_date,
         end_date=data.end_date,
         max_participants=data.max_participants,
-        total_matches=_align_total_matches(data.max_participants, data.total_matches),
+        total_matches=_align_total_matches(data.max_participants, data.total_matches,
+                                           len(data.courts)),
         # 计划值（退赛重排的基准）与 total_matches 同源同值；之后重排只改 total_matches
-        plan_total_matches=_align_total_matches(data.max_participants, data.total_matches),
+        plan_total_matches=_align_total_matches(data.max_participants, data.total_matches,
+                                                len(data.courts)),
         points_to_win=data.points_to_win,
         registration_open_at=registration_open_at,
         # 排赛模式：1 片场地时自动回落成 balanced（见 _resolve_schedule_mode）
@@ -580,6 +608,7 @@ async def update_tournament(
     registered = cnt_result.scalar() or 0
     _check_capacity(data.max_participants, registered)
     _check_courts(data.courts, data.max_participants)
+    _check_total_matches(data.total_matches, data.courts)
 
     registration_open_at = _resolve_registration_open_at(data)
 
@@ -611,9 +640,11 @@ async def update_tournament(
     t.start_date = data.start_date
     t.end_date = data.end_date
     t.max_participants = data.max_participants
-    t.total_matches = _align_total_matches(data.max_participants, data.total_matches)
+    t.total_matches = _align_total_matches(data.max_participants, data.total_matches,
+                                           len(data.courts))
     # 报名阶段的编辑就是改计划：计划总场次跟着走（进行中的赛事不允许改，见上面的守卫）
-    t.plan_total_matches = _align_total_matches(data.max_participants, data.total_matches)
+    t.plan_total_matches = _align_total_matches(data.max_participants, data.total_matches,
+                                                len(data.courts))
     t.points_to_win = data.points_to_win
     t.registration_open_at = registration_open_at
     # 排赛模式：报名中可改，开赛后锁定（上面 assert_can_edit 只允许 open 状态）
@@ -1064,9 +1095,13 @@ async def _tournament_detail(t: Tournament, db: AsyncSession, user: User | None 
     )
 
 
-@router.get("/match-options/{num_players}")
-async def match_options(num_players: int, user: User = Depends(require_user)):
-    """Return valid match counts for given number of players."""
+def _valid_match_options(num_players: int, courts: int = 1) -> dict:
+    """给定人数（与场地数）下的合法总场次档位（纯函数，便于单测）。
+
+    上限按场地数分档（`scheduler.max_total_matches`：1 片 30 / 2 片 60 /
+    3 片 100）。步长仍由「每人场次相同」决定（`N/gcd(4,N)`），所以大人数下
+    档位本身是稀疏的（典型：17 人步长 17 → 17、34、51…）。
+    """
     if num_players < 4:
         return {"options": [], "per_person": 0}
     # 步长与开赛/追加比赛的判据同一个来源（N/gcd(4,N)）
@@ -1074,10 +1109,22 @@ async def match_options(num_players: int, user: User = Depends(require_user)):
     start = step
     while start < 6:
         start += step
+    cap = max_total_matches(courts)
     options = []
     m = start
-    while m <= 30:
+    while m <= cap:
         per = (4 * m) // num_players
         options.append({"total": m, "per_person": per})
         m += step
     return {"options": options, "per_person": (4 * start) // num_players}
+
+
+@router.get("/match-options/{num_players}")
+async def match_options(num_players: int, courts: int = 1,
+                        user: User = Depends(require_user)):
+    """Return valid match counts for given number of players.
+
+    `courts` = 赛事登记的场地数（前端按当前场地行数传；缺省 1，兼容老客户端）：
+    总场次上限按场地数分档（1 片 30 / 2 片 60 / 3 片 100）。
+    """
+    return _valid_match_options(num_players, courts)

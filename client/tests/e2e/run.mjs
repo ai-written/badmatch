@@ -233,15 +233,25 @@ function assert(name, ok, detail = '') {
 
 const P = (id, username) => ({ id, username, avatar: '' })
 
-/** 按人数算「每人场次相同」的合法档位（与后端 fairness_step 同源：步长 = N/gcd(4,N)）。
+/** 按人数与场地数算合法档位（与后端 fairness_step 同源：步长 = N/gcd(4,N)；
+ *  上限按场地数分档：1 片 30 / 2 片 60 / 3 片 100，见 scheduler.max_total_matches）。
  *  用它当 mock 的 /match-options 响应，前端就会像真服务端一样"按当前人数给档位"——
  *  「改完人数立刻保存」那条回归必须有它，否则 mock 永远返回旧档位、测不出对齐。 */
-function matchOptionsFor(n) {
+function matchOptionsFor(n, courts = 1) {
   const gcd = (a, b) => (b ? gcd(b, a % b) : a)
   const step = n / gcd(4, n)
+  const cap = courts >= 3 ? 100 : courts === 2 ? 60 : 30
   const options = []
-  for (let m = step; m <= 30; m += step) options.push({ total: m, per_person: (4 * m) / n })
+  for (let m = step; m <= cap; m += step) options.push({ total: m, per_person: (4 * m) / n })
   return { options, per_person: (4 * step) / n }
+}
+
+/** 从 mock 的请求路径 + search 里读人数与 ?courts=N（没传按 1 片场地）。
+ *  mock 回调的 path 只有 pathname，查询串在 entry.search 里。 */
+function matchOptionsFromPath(path, search = '') {
+  const n = Number(path.split('/').pop())
+  const m = /[?&]courts=(\d+)/.exec(search || '')
+  return matchOptionsFor(n, m ? Number(m[1]) : 1)
 }
 
 // ---- 表单/导航小工具（编辑页与创建页共用同一个组件，两个场景都要用）----
@@ -1451,7 +1461,7 @@ async function scenarioEditTournament(page) {
   await page.enableMock((path, entry) => {
     if (/auth\/me$/.test(path)) return me
     if (/\/registrations$/.test(path)) return registrations
-    if (/match-options\//.test(path)) return matchOptionsFor(Number(path.split('/').pop()))
+    if (/match-options\//.test(path)) return matchOptionsFromPath(path, entry.search)
     if (/unread-count/.test(path)) return { count: 0 }
     if (/has-users/.test(path)) return { exists: true }
     if (/\/tournaments\/2$/.test(path)) {
@@ -1605,6 +1615,20 @@ async function scenarioEditTournament(page) {
     aligned.max_participants === 12 && aligned.total_matches === 15,
     JSON.stringify({ max: aligned.max_participants, total: aligned.total_matches }))
 
+  // ---- 老数据：1 片场地存了超过上限的总场次（60）→ 编辑页压到该场地的最大合法档 30 ----
+  // 不能沿用「离 14 最近」的回落（那会变成 15 场：什么都没改，存量场次却缩水了）
+  detail = {
+    ...detail, creator_id: 1, status: 'open', max_participants: 8, total_matches: 60,
+    courts: [{ id: 1, name: 'A1', sort_order: 0,
+               time_slots: [{ id: 1, start_time: '19:00:00', end_time: '21:00:00' }] }],
+  }
+  await page.goto('/tournament/2', 2200)
+  await page.clickText('编辑赛事信息')
+  await sleep(900)
+  assert('老数据超上限：编辑页总场次压到该场地最大合法档（30 场，不是 15 场）',
+    String(await fieldValue('总场次')).includes('30 场'),
+    String(await fieldValue('总场次')))
+
   // ---- 已开赛：完全只读（超管也不行） ----
   me = { ...me, id: 1, username: 'p1', role: 'superadmin' }
   detail = { ...detail, creator_id: 1, status: 'ongoing' }
@@ -1625,7 +1649,7 @@ async function scenarioCreateStillWorks(page) {
       return { id: 1, username: 'p1', avatar: '', gender: 'M', role: 'admin', invite_code: 'x' }
     }
     if (/tournaments\/default-title/.test(path)) return { title: '10月23日养生局' }
-    if (/match-options\//.test(path)) return matchOptionsFor(Number(path.split('/').pop()))
+    if (/match-options\//.test(path)) return matchOptionsFromPath(path, entry.search)
     if (path === '/api/tournaments' && entry.method === 'POST') {
       posted = JSON.parse(entry.body || '{}')
       return { id: 9 }
@@ -1983,7 +2007,7 @@ async function scenarioScheduledRegistration(page) {
       return detail
     }
     if (/tournaments\/default-title/.test(path)) return { title: '11月6日养生局' }
-    if (/match-options\//.test(path)) return matchOptionsFor(Number(path.split('/').pop()))
+    if (/match-options\//.test(path)) return matchOptionsFromPath(path, entry.search)
     if (/\/registrations$/.test(path)) return []
     if (/\/tournaments\/2$/.test(path)) return detail
     if (/unread-count/.test(path)) return { count: 0 }

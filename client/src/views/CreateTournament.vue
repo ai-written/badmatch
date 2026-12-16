@@ -22,6 +22,7 @@
           v-model="form.courts[i]"
           :label="form.courts.length > 1 ? `场地号 ${i + 1}` : '场地号'"
           :placeholder="i === 0 ? '如 A1、1号场' : `如 A${i + 1}、${i + 1}号场`"
+          @blur="() => fetchOptions({ preserveTotal: true })"
         >
           <template v-if="form.courts.length > 1" #button>
             <span class="court-del" @click="removeCourt(i)">删除</span>
@@ -296,7 +297,7 @@ const multiCourtTierHint = computed(() => {
   const inRange = matchOptions.value.filter((o: any) => o.total >= need)
   const pick = inRange.find((o: any) => o.total % 6 === 0) || inRange[0]
   if (!pick) return ''
-  return `两片场地：总场次越多，重复搭档/重复对手越少。${n} 人建议至少 ${pick.total} 场（每人 ${pick.per_person} 场）。`
+  return `${filledCourtCount.value} 片场地：总场次越多，重复搭档/重复对手越少。${n} 人建议至少 ${pick.total} 场（每人 ${pick.per_person} 场）。`
 })
 function addCourt() {
   if (!canAddCourt.value) return
@@ -305,6 +306,9 @@ function addCourt() {
 function removeCourt(i: number) {
   if (form.courts.length <= 1) return
   form.courts.splice(i, 1)
+  // 场地数变了 → 总场次上限跟着变（1 片 30 / 2 片 60 / 3 片 100），档位要重算。
+  // 原选值仍合法就保留（preserveTotal），否则按原逻辑就近落到推荐档。
+  fetchOptions({ preserveTotal: true })
 }
 
 // --- 日期 ---
@@ -508,7 +512,10 @@ async function fetchOptions(opts: { preserveTotal?: boolean } = {}) {
   const n = form.max_participants
   if (n < 4) return
   try {
-    const res = await api.get(`/tournaments/match-options/${n}`)
+    // 场地数一并传：上限按场地数分档（1 片 30 / 2 片 60 / 3 片 100）。
+    // 空场地行不算（buildCourts 提交时会过滤掉），所以最少按 1 片算。
+    const courts = Math.max(1, filledCourtCount.value)
+    const res = await api.get(`/tournaments/match-options/${n}?courts=${courts}`)
     matchOptions.value = res.data.options || []
     // 编辑：原有总场次仍然可选时保留它。否则只是改个名字/地点，总场次就会被
     // 悄悄改成「离 14 最近」的那一档 —— 用户没动它却变了
@@ -517,6 +524,14 @@ async function fetchOptions(opts: { preserveTotal?: boolean } = {}) {
       return
     }
     if (matchOptions.value.length > 0) {
+      // 原值超过当前场地的上限（老数据：1 片场地却存了 60 场；或删掉一片场地后
+      // 60 > 30）：压到该场地下的最大合法档。不能走下面的「离 14 最近」——
+      // 那会让存量 60 场的老赛事一打开编辑页就变成 15 场，什么都没改却缩水了。
+      const maxOpt = Math.max(...matchOptions.value.map((o: any) => o.total))
+      if (opts.preserveTotal && form.total_matches != null && form.total_matches > maxOpt) {
+        form.total_matches = maxOpt
+        return
+      }
       const best = matchOptions.value.reduce((a, b) =>
         Math.abs(a.total - 14) < Math.abs(b.total - 14) ? a : b
       )
