@@ -39,10 +39,10 @@ class Tournament(Base):
     #                   尽量不重复），执行时按「4 人空闲 + 有空场地」开打，必要时跳过等着的场次；
     #   'court_first' = 优先场地：开赛不排赛程，**打完一场就现场排下一场**，场地不空等；
     #                   代价是看不到完整赛程、搭档重复会多一些、每人场次允许差 1 场。
-    # 默认 court_first（优先场地）：新建的多场地赛事不再空等一片场地。
+    # 默认 balanced（优先公平性）：每人场次严格相等、重复更少、开赛即可看到完整赛程。
     # 报名中可改，开赛后锁定（两套执行逻辑不能混在一份赛程里）。
     schedule_mode: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="court_first", server_default="court_first"
+        String(16), nullable=False, default="balanced", server_default="balanced"
     )
     # 混双模式：每场搭档必须一男一女、对手也一男一女（见 engine/scheduler 的混双一节）。
     # 只在**开赛那一刻**由房主决定（前端「开始比赛」弹窗，条件不满足就不弹）：

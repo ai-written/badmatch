@@ -120,11 +120,11 @@ def test_schedule_mode_falls_back_for_single_court():
     assert _resolve_schedule_mode(None, ["A1"]) == "balanced"
 
 
-def test_schedule_mode_defaults_to_court_first_for_multi_court():
+def test_schedule_mode_defaults_to_balanced_for_multi_court():
     from app.api.tournaments import _resolve_schedule_mode
     assert _resolve_schedule_mode("court_first", ["A1", "A2"]) == "court_first"
-    # 不传（老客户端 / 老脚本）也按新默认走
-    assert _resolve_schedule_mode(None, ["A1", "A2"]) == "court_first"
+    # 不传（老客户端 / 老脚本）也按默认走：优先公平性
+    assert _resolve_schedule_mode(None, ["A1", "A2"]) == "balanced"
 
 
 def test_schedule_mode_keeps_explicit_balanced():

@@ -216,11 +216,12 @@ def _check_capacity(max_participants: int, registered: int = 0) -> None:
 def _resolve_schedule_mode(mode: str | None, courts) -> str:
     """排赛模式落库值：只有**多场地**才有"优先场地"可言。
 
-    默认是 court_first（优先场地）—— 多场地最痛的就是"一片打完了干等另一片"。
+    默认是 balanced（优先公平性）—— 每人场次严格相等、重复更少、开赛即可看到完整赛程；
+    想要"场地不空等"可以在创建/编辑时显式选 court_first（优先场地）。
     1 片场地时一律回落成 balanced：那里本来就是一条队列，"边打边排"没有任何好处，
     却会让界面看不到赛程。改成 1 片场地时也会自动回落，避免存下用不上的模式。
     """
-    if (mode or "court_first") == "court_first" and len(courts or []) >= 2:
+    if (mode or "balanced") == "court_first" and len(courts or []) >= 2:
         return "court_first"
     return "balanced"
 

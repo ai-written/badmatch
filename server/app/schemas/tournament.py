@@ -77,9 +77,9 @@ class TournamentCreate(BaseModel):
     #   balanced    优先公平性：开赛时一次性排完整赛程（每人场次严格相等、搭档/对手尽量不重复）
     #   court_first 优先场地：开赛不排赛程，**打完一场现场排下一场**，场地不空等
     #               （代价：看不到完整赛程、搭档重复会多些、每人场次允许差 1 场）
-    # 默认「优先场地」：人多场地少时最痛的是"一片打完了干等另一片"，默认就不空等。
+    # 默认「优先公平性」：每人场次严格相等、重复更少、开赛即可看到完整赛程。
     # 1 片场地 / 8 人及以下时服务端会回落成 balanced（见 tournaments._resolve_schedule_mode）
-    schedule_mode: Literal["balanced", "court_first"] = "court_first"
+    schedule_mode: Literal["balanced", "court_first"] = "balanced"
 
     @field_validator("title")
     @classmethod

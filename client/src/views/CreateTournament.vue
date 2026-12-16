@@ -44,13 +44,13 @@
             <template #input>
               <div class="mode-chips">
                 <span
-                  class="mode-chip" :class="{ on: form.schedule_mode === 'court_first' }"
-                  @click="form.schedule_mode = 'court_first'"
-                >优先场地</span>
-                <span
                   class="mode-chip" :class="{ on: form.schedule_mode === 'balanced' }"
                   @click="form.schedule_mode = 'balanced'"
                 >优先公平性</span>
+                <span
+                  class="mode-chip" :class="{ on: form.schedule_mode === 'court_first' }"
+                  @click="form.schedule_mode = 'court_first'"
+                >优先场地</span>
               </div>
             </template>
           </van-field>
@@ -260,7 +260,8 @@ const form = reactive({
   // 排程会按"轮级构造"排：每轮上 8 人、剩下的人轮空/执裁）。
   courts: [''] as string[],
   // 排赛模式：balanced 优先公平性 / court_first 优先场地（仅多场地时可选）
-  schedule_mode: 'court_first' as 'balanced' | 'court_first',
+  // 默认「优先公平性」：每人场次严格相等、重复更少、能看到完整赛程
+  schedule_mode: 'balanced' as 'balanced' | 'court_first',
   start_date: '',
   end_date: '',
   max_participants: 8,

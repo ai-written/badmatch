@@ -309,12 +309,12 @@ async def run_startup_migrations(conn: AsyncConnection) -> None:
         )
         await conn.execute(text("UPDATE tournaments SET plan_total_matches = total_matches"))
 
-    # 排赛模式（多场地赛事用）：'court_first' 优先场地（默认，边打边排）/ 'balanced' 优先公平性。
+    # 排赛模式（多场地赛事用）：'balanced' 优先公平性（默认）/ 'court_first' 优先场地。
     #
     # 注意 PostgreSQL 的语义：`ADD COLUMN ... NOT NULL DEFAULT x` 会把**已有的每一行**
-    # 都填成 x。所以这里必须先用 'balanced' 回填，再把**列默认值**改成新的 'court_first'
-    # （踩过：直接用 court_first 加列，上线后所有历史赛事都被标成"优先场地"，
-    #  单场地老赛事的分组页上于是挂出了"打完一场自动排下一场"的提示）。
+    # 都填成 x。老赛事没有"选过模式"，必须回填 'balanced'（踩过：早期用 court_first
+    # 加列/改默认值，上线后所有历史赛事都被标成"优先场地"，单场地老赛事的分组页上
+    # 于是挂出了"打完一场自动排下一场"的提示）。
     if await _table_exists(conn, "tournaments"):
         if not await _column_exists(conn, "tournaments", "schedule_mode"):
             logger.info("migration: adding tournaments.schedule_mode column")
@@ -327,7 +327,7 @@ async def run_startup_migrations(conn: AsyncConnection) -> None:
         await conn.execute(
             text(
                 "ALTER TABLE tournaments "
-                "ALTER COLUMN schedule_mode SET DEFAULT 'court_first'"
+                "ALTER COLUMN schedule_mode SET DEFAULT 'balanced'"
             )
         )
 
