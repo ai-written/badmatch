@@ -658,3 +658,17 @@ def test_try_schedule_keeps_legacy_engine_without_per_round():
     assert schedule is not None and level == 0
     assert len(schedule) == 14
 
+
+def test_partner_counts_are_even_for_6_players_15_matches_single_court():
+    """6 人 15 场单场地：每人跟每个搭档恰好 2 次（不再 11 对×2 + 2 对×3 + 2 对×1）。"""
+    players = list(range(6))
+    schedule = generate_schedule(players, 15)
+    assert len(schedule) == 15
+    partners = Counter()
+    for t1, t2, *_ in schedule:
+        partners[_pair_key(*t1)] += 1
+        partners[_pair_key(*t2)] += 1
+    assert len(partners) == 15
+    assert set(partners.values()) == {2}, sorted(partners.values())
+    # 第 5 项判据（每人搭档次数极差）现在普通双打也会算
+    assert _quality(schedule, 5)[4] == 0

@@ -189,3 +189,16 @@ def test_round_engine_quality_is_reasonable():
     repeats = sum(v - 1 for v in partners.values())
     floor = max(0, 2 * 36 - 12 * 11 // 2)
     assert repeats <= floor + 4, f"搭档重复 {repeats} 次，离理论下限 {floor} 太远"
+
+
+def test_partner_counts_are_even_for_11_players_55_matches():
+    """11 人 55 场（2 片场地）：每人跟每个搭档恰好 2 次，不能 1 次/3 次混着来。"""
+    players = list(range(11))
+    schedule = generate_round_schedule(players, 55, 2)
+    _check_schedule(schedule, players, 55, 2)
+    partners = Counter()
+    for t1, t2, *_ in schedule:
+        partners[_pair_key(*t1)] += 1
+        partners[_pair_key(*t2)] += 1
+    assert len(partners) == 55
+    assert set(partners.values()) == {2}, sorted(partners.values())

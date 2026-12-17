@@ -93,12 +93,12 @@ def _quality(schedule, partner_slots=None) -> tuple:
     4. 对手次数极差 —— 场内公平的硬指标。光看第 3 项看不出"某对碰 4 次、另一对只碰 1 次"：
        28 对全都碰过时 Σ(v-1) 恒等于 56-28=28，与分布无关；本项把**没碰过的对按 0 算**，
        所以"从没遇到过"也会被计入（实测带上它之后，8 人 14 场回到"每对恰好相遇 2 次"）。
-    5. 每人『搭档次数』极差（只在传了 partner_slots 时才有这一项 = 只在混双启用）：
-       第 2 项只保证**全局**重复次数贴下限，管不到"谁跟谁配得太集中"——
+    5. 每人『搭档次数』极差（传了 partner_slots 时计算；调用方普通双打传 N-1、
+       混双传 N/2）：第 2 项只保证**全局**重复次数贴下限，管不到"谁跟谁配得太集中"——
        实测 12 人 36 场混双，全局重复已经是理论下限 36，但某些人的搭档次数是
-       (3,2,2,2,2,1) 而另一些人 (2,2,2,2,2,2)；同一批 40 次候选里其实存在
-       完全均匀（每人 2,2,2,2,2,2）的那一份，只是原来的比较字段挑不出来。
-       普通双打不传这个参数：那条路径已经冻结，多一项判据会改变既有挑选结果。
+       (3,2,2,2,2,1) 而另一些人 (2,2,2,2,2,2)；普通双打同样：11 人 55 场
+       45 对×2 + 5 对×3 + 5 对×1 与 55 对×2 的重复总数都是理论下限 55，
+       但前者有 8 人存在"某个搭档 1 次、另一个搭档 3 次"。本项把这种不均衡区分开。
     """
     matches = Counter()
     partners = Counter()
@@ -280,6 +280,301 @@ def _partner_floor(total_matches: int, num_players: int, mixed_doubles: bool = F
     return max(0, slots - distinct)
 
 
+def _regular_graph_edges(n: int, degree: int):
+    """构造 n 个顶点、每个顶点度数都是 degree 的简单图（Havel-Hakimi）。
+
+    不存在（degree >= n 或 n*degree 为奇数）时返回 None。
+    """
+    if degree <= 0:
+        return []
+    if degree >= n or (n * degree) % 2:
+        return None
+    import heapq
+    heap = [(-degree, i) for i in range(n)]
+    heapq.heapify(heap)
+    edges = []
+    while heap:
+        neg, v = heapq.heappop(heap)
+        if neg == 0:
+            continue
+        need = -neg
+        picked = []
+        while need > 0 and heap:
+            neg2, u = heapq.heappop(heap)
+            if neg2 == 0:
+                heapq.heappush(heap, (neg2, u))
+                break
+            picked.append((neg2, u))
+            need -= 1
+        if need > 0:
+            return None
+        for neg2, u in picked:
+            edges.append((min(v, u), max(v, u)))
+            heapq.heappush(heap, (neg2 + 1, u))
+    return edges
+
+
+def _partner_target_counts(n: int, total_matches: int):
+    """每对搭档的理想出现次数：每人跟每个搭档的次数差 ≤1，且每人正好打 target 场。
+
+    每人有 n-1 个潜在搭档；把 target 写成 base*(n-1)+extra，所有搭档先各 base 次，
+    再挑出 extra 条边让每个顶点度数 +1（extra 正则简单图，Havel-Hakimi 构造）。
+    """
+    target = (4 * total_matches) // n
+    if target * n != 4 * total_matches:
+        return None
+    base, extra = divmod(target, n - 1)
+    counts = {(i, j): base for i in range(n) for j in range(i + 1, n)}
+    if extra:
+        extra_edges = _regular_graph_edges(n, extra)
+        if extra_edges is None:
+            return None
+        for e in extra_edges:
+            counts[e] += 1
+    if sum(counts.values()) != 2 * total_matches:
+        return None
+    return counts
+
+
+def _assign_partner_bins(n: int, counts, caps, seed: int):
+    """把搭档对的多次出现分配进各个「轮/场」（容量 = 2*场数），每桶内必须是匹配。
+
+    用带固定种子的局部搜索（交换两桶里的边）消除同桶里的重复顶点；找不到返回 None。
+    """
+    rnd = random.Random(seed)
+    edges = []
+    for e, c in counts.items():
+        edges.extend([e] * c)
+    rnd.shuffle(edges)
+    bins = []
+    pos = 0
+    for c in caps:
+        bins.append(edges[pos:pos + c])
+        pos += c
+    degs = []
+    for b in bins:
+        d = {}
+        for a, c in b:
+            d[a] = d.get(a, 0) + 1
+            d[c] = d.get(c, 0) + 1
+        degs.append(d)
+
+    def _bin_cost(d):
+        return sum(v - 1 for v in d.values() if v > 1)
+
+    costs = [_bin_cost(d) for d in degs]
+    total = sum(costs)
+    max_steps = max(4000, 60 * len(edges))
+    for _ in range(max_steps):
+        if total == 0:
+            return bins
+        i = rnd.choice([idx for idx, c in enumerate(costs) if c > 0])
+        j = rnd.randrange(len(bins))
+        if i == j:
+            continue
+        ei = rnd.randrange(len(bins[i]))
+        ej = rnd.randrange(len(bins[j]))
+        e1, e2 = bins[i][ei], bins[j][ej]
+        if e1 == e2:
+            continue
+        old = costs[i] + costs[j]
+
+        def _rem(d, e):
+            d[e[0]] -= 1
+            d[e[1]] -= 1
+
+        def _add(d, e):
+            d[e[0]] = d.get(e[0], 0) + 1
+            d[e[1]] = d.get(e[1], 0) + 1
+
+        _rem(degs[i], e1); _add(degs[i], e2)
+        _rem(degs[j], e2); _add(degs[j], e1)
+        ci, cj = _bin_cost(degs[i]), _bin_cost(degs[j])
+        if ci + cj <= old or rnd.random() < 0.002:
+            bins[i][ei], bins[j][ej] = e2, e1
+            costs[i], costs[j] = ci, cj
+            total += ci + cj - old
+        else:
+            _rem(degs[i], e2); _add(degs[i], e1)
+            _rem(degs[j], e1); _add(degs[j], e2)
+    return None
+
+
+def _pair_groupings(pairs):
+    """把 2P 对搭档切成 P 场比赛（每场两对搭档）的全部切法。"""
+    out = []
+
+    def rec(rem, acc):
+        if not rem:
+            out.append(tuple(acc))
+            return
+        first = rem[0]
+        for k in range(1, len(rem)):
+            second = rem[k]
+            rest = [x for idx, x in enumerate(rem) if idx not in (0, k)]
+            rec(rest, acc + [(first, second)])
+
+    rec(list(pairs), [])
+    return out
+
+
+def _optimize_pair_groupings(n: int, bins, seed: int = 0, iters: int = 60000):
+    """把每桶里的搭档对分成比赛，尽量让对手次数也均匀（不改变搭档次数）。
+
+    返回 (每桶选中的切法, key)；key = (重复对局数, 对手重复数, 对手次数极差)。
+    """
+    by_bin = [_pair_groupings(b) for b in bins]
+    if all(len(g) == 1 for g in by_bin):
+        return [g[0] for g in by_bin], None
+
+    pairs = [(i, j) for i in range(n) for j in range(i + 1, n)]
+    pair_idx = {p: k for k, p in enumerate(pairs)}
+    opts = []          # opts[bin][choice] = (opp Counter, match Counter)
+    for b in range(len(bins)):
+        one = []
+        for g in by_bin[b]:
+            opp = Counter()
+            mm = Counter()
+            for p1, p2 in g:
+                t1 = (min(p1), max(p1))
+                t2 = (min(p2), max(p2))
+                mm[(t1, t2) if t1 <= t2 else (t2, t1)] += 1
+                for u in t1:
+                    for v in t2:
+                        opp[pair_idx[(min(u, v), max(u, v))]] += 1
+            one.append((opp, mm))
+        opts.append(one)
+
+    nb = len(bins)
+    pcount = len(pairs)
+    opp = [0] * pcount
+    matches = Counter()
+    choice = [0] * nb
+    for b in range(nb):
+        for k, v in opts[b][0][0].items():
+            opp[k] += v
+        for k, v in opts[b][0][1].items():
+            matches[k] += v
+    avg = sum(opp) / pcount if pcount else 0.0
+
+    rnd = random.Random(seed)
+    sq = sum((c - avg) ** 2 for c in opp)
+    dup_matches = sum(v - 1 for v in matches.values() if v > 1)
+    cur = dup_matches * 1000 + sq
+
+    def _key():
+        return (dup_matches,
+                sum(v - 1 for v in opp if v > 1),
+                max(opp) - min(opp) if opp else 0)
+
+    best_key = _key()
+    best_choice = choice[:]
+    for it in range(iters):
+        b = rnd.randrange(nb)
+        if len(opts[b]) == 1:
+            continue
+        old = choice[b]
+        new = rnd.randrange(len(opts[b]))
+        if new == old:
+            continue
+        old_opp, old_mm = opts[b][old]
+        new_opp, new_mm = opts[b][new]
+
+        def _apply(sub_opp, sub_mm, add_opp, add_mm):
+            nonlocal sq, dup_matches
+            touched = set(sub_opp) | set(add_opp)
+            for k in touched:
+                sq -= (opp[k] - avg) ** 2
+            for k, v in sub_opp.items():
+                opp[k] -= v
+            for k, v in add_opp.items():
+                opp[k] += v
+            for k in touched:
+                sq += (opp[k] - avg) ** 2
+            touched_m = set(sub_mm) | set(add_mm)
+            for k in touched_m:
+                v = matches[k]
+                if v > 1:
+                    dup_matches -= v - 1
+            for k, v in sub_mm.items():
+                matches[k] -= v
+            for k, v in add_mm.items():
+                matches[k] += v
+            for k in touched_m:
+                v = matches[k]
+                if v > 1:
+                    dup_matches += v - 1
+
+        _apply(old_opp, old_mm, new_opp, new_mm)
+        choice[b] = new
+        pen = dup_matches * 1000 + sq
+        temp = max(0.01, 50.0 * (1.0 - it / iters))
+        if pen <= cur or rnd.random() < math.exp(-(pen - cur) / temp):
+            cur = pen
+            k = _key()
+            if k < best_key:
+                best_key = k
+                best_choice = choice[:]
+        else:
+            _apply(new_opp, new_mm, old_opp, old_mm)
+            choice[b] = old
+        if best_key[0] == 0 and best_key[2] <= 2:
+            break
+    return [by_bin[b][best_choice[b]] for b in range(nb)], best_key
+
+
+def _partner_balanced_schedule(players, total_matches: int, per_round: int = 1,
+                               reference_quality=None):
+    """尝试构造一份「每人跟每个搭档次数尽量相等」的普通双打赛程；不行返回 None。
+
+    与贪心互补：贪心的局部权重管不到每个人各搭档了几次（11 人 55 场会出现
+    45 对×2 + 5 对×3 + 5 对×1），这里先按理想搭档次数构造边多重集，再把它们
+    分到各轮/各场并切分成比赛；只做普通双打（混双有性别约束，走原路径）。
+    """
+    n = len(players)
+    if n < 4 or n > 20 or per_round < 1:
+        return None
+    counts = _partner_target_counts(n, total_matches)
+    if counts is None:
+        return None
+    rounds = (total_matches + per_round - 1) // per_round
+    caps = []
+    left = total_matches
+    for _ in range(rounds):
+        m = min(per_round, left)
+        caps.append(2 * m)
+        left -= m
+    seeds = range(6) if per_round == 1 else range(1)
+    best = None
+    best_q = None
+    for seed in seeds:
+        bins = _assign_partner_bins(n, counts, caps, seed)
+        if bins is None:
+            continue
+        if per_round == 1:
+            group_variants = iter([[_pair_groupings(b)[0] for b in bins]])
+        else:
+            # 分组（哪两对搭档打一场）有多种选择：多做几次短退火，
+            # 选对手次数/重复对局最均衡的那份
+            group_variants = (
+                _optimize_pair_groupings(n, bins, seed=gseed)[0]
+                for gseed in range(4)
+            )
+        for groups in group_variants:
+            schedule = []
+            for g in groups:
+                for p1, p2 in g:
+                    a, b = players[p1[0]], players[p1[1]]
+                    c, d = players[p2[0]], players[p2[1]]
+                    schedule.append((_pair_key(a, b), _pair_key(c, d), None, None))
+            q = _quality(schedule, n - 1)
+            if best is None or q < best_q:
+                best, best_q = schedule, q
+                if reference_quality is not None and q < reference_quality:
+                    return best
+    return best
+
+
 def fairness_step(num_players: int) -> int:
     """「每人场次相同」所允许的最小场次步长。
 
@@ -370,9 +665,9 @@ def generate_schedule(players, total_matches, partner_history=None,
     partner_floor = _partner_floor(total_matches, N, mixed_doubles)
     quality_attempts = _quality_attempts(N)
     history_in_greedy = quality_attempts == 1
-    # 混双：每人能有的搭档只有异性那 N/2 个人，第 5 项判据按这个数补 0 求极差
-    # （普通双打传 None = 不加第 5 项，挑选结果与改动前完全一致）
-    partner_slots = N // 2 if mixed_doubles else None
+    # 每人可以搭档的人数：混双只有异性的 N/2 个；普通双打是 N-1 个。
+    # 第 5 项「每人搭档次数极差」按这个数补 0 求（没搭档过的人按 0 算）。
+    partner_slots = N // 2 if mixed_doubles else N - 1
     # 场内均衡的目标：8 人及以下把"对手次数极差 0"当目标（8 人 14 场实测 100% 做得到，
     # 多试几份而已，单份成本毫秒级）；9 人以上结构上往往做不到 0（12 人 33 场不带任何历史时
     # 的最好成绩就是 2~3），再拿 0 当收工条件就永远收不了工、白跑满份数（实测 1.5 秒）。
@@ -404,13 +699,27 @@ def generate_schedule(players, total_matches, partner_history=None,
             best, best_key = schedule, key
         # 提前收工：场内已经达标（没有相同对局 + 搭档重复到理论下限 + 对手次数够均衡
         # + 每人的搭档次数也够均匀）**而且完全不撞历史**。
-        # 第 5 项（quality[4]）在普通双打里恒为 0，条件等价于改动前的写法。
+        # 普通双打不把 quality[4]（搭档分布）放进收工条件：它不达标时后面还有
+        # _partner_balanced_schedule 兜底，别为此把全部 attempts 都白跑一遍。
+        partner_ok = quality[4] <= 1 if mixed_doubles else True
         if (quality[0] == 0 and quality[1] <= partner_floor
-                and quality[3] <= spread_goal and quality[4] <= 1
+                and quality[3] <= spread_goal and partner_ok
                 and collision == 0):
             break
         if attempt + 1 >= quality_attempts:
             break
+
+    # 贪心的局部权重管不到「每个人各搭档了几次」（11 人 55 场会排出
+    # 45 对×2 + 5 对×3 + 5 对×1）：只在发现搭档次数不均时，再尝试一次
+    # 「按理想搭档次数构造」的候选；只有整份质量真的更好才替换。
+    if (not mixed_doubles and best is not None
+            and best_key[0][4] > 1):
+        balanced = _partner_balanced_schedule(
+            players, total_matches, per_round=1, reference_quality=best_key[0])
+        if balanced is not None:
+            q = _quality(balanced, N - 1)
+            if q < best_key[0]:
+                best = balanced
 
     if best is None:
         raise last_error or ValueError("总场次无法为每名选手安排相同比赛场次")
@@ -1097,8 +1406,8 @@ def generate_round_schedule(players, total_matches, per_round=2,
     attempts = _round_attempts(N)
     history_in_greedy = attempts == 1
     partner_floor = _partner_floor(total_matches, N, mixed_doubles)
-    # 混双：每人能有的搭档只有异性那 N/2 个人（第 5 项判据用；普通双打传 None）
-    partner_slots = N // 2 if mixed_doubles else None
+    # 每人可以搭档的人数：混双只有异性的 N/2 个；普通双打是 N-1 个
+    partner_slots = N // 2 if mixed_doubles else N - 1
     # 与老引擎同一口径：≤8 人把"对手次数极差 0"当目标，9 人以上结构上往往做不到 0
     spread_goal = 0 if N <= 8 else 2
 
@@ -1126,10 +1435,23 @@ def generate_round_schedule(players, total_matches, per_round=2,
         key = (quality, collision)
         if best_key is None or key < best_key:
             best, best_key = schedule, key
+        partner_ok = quality[4] <= 1 if mixed_doubles else True
         if (quality[0] == 0 and quality[1] <= partner_floor
-                and quality[3] <= spread_goal and quality[4] <= 1
+                and quality[3] <= spread_goal and partner_ok
                 and collision == 0):
             break
+
+    # 与老引擎同一层兜底：搭档次数不均（如 11 人 55 场）时再尝试
+    # 「按理想搭档次数构造」的候选，整份质量更好才替换。
+    if (not mixed_doubles and best is not None
+            and best_key[0][4] > 1):
+        balanced = _partner_balanced_schedule(
+            players, total_matches, per_round=per_round,
+            reference_quality=best_key[0])
+        if balanced is not None:
+            q = _quality(balanced, N - 1)
+            if q < best_key[0]:
+                best = balanced
 
     if best is None:
         raise last_error or ValueError("总场次无法为每名选手安排相同比赛场次")
