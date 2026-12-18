@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete
-from sqlalchemy.orm import lazyload
+from sqlalchemy.orm import lazyload, aliased
 from app.core.database import get_db
 from app.core.security import require_user
 from app.core.audit import audit, get_client_ip
@@ -24,7 +24,7 @@ from app.engine.scheduler import (
     generate_schedule, generate_round_schedule, compute_match_count, compute_rounds,
     shuffle_sides, fairness_step, nearest_valid_total, floor_valid_total,
     matches_per_round, use_round_engine, PLAYERS_PER_COURT, courts_allowed,
-    mixed_doubles_available, max_total_matches,
+    mixed_doubles_available, max_total_matches, plan_balanced_court_assignments,
     _pair_key, _match_key,
 )
 
@@ -285,6 +285,8 @@ async def start_tournament(
     schedule = shuffle_sides(schedule)
     rounds_data = compute_rounds(schedule, per_round)
     court_ids = await _court_ids(db, tournament_id)
+    if len(court_ids) >= 2:
+        rounds_data = plan_balanced_court_assignments(rounds_data, court_ids)
 
     for round_idx, round_matches in enumerate(rounds_data, start=1):
         r = Round(tournament_id=tournament_id, round_number=round_idx)
@@ -462,6 +464,31 @@ async def _court_ids(db: AsyncSession, tournament_id: int) -> list[int]:
         .order_by(Court.sort_order, Court.id)
     )
     return [cid for (cid,) in rows.all()]
+
+
+async def _court_usage_counts(db: AsyncSession, tournament_id: int,
+                              court_ids: list[int]) -> dict[int, list[int]]:
+    """已有比赛里每个选手在各片场地的出场次数（给计划场地均衡用）。"""
+    if len(court_ids) < 2:
+        return {}
+    idx = {cid: i for i, cid in enumerate(court_ids)}
+    pa = aliased(RoundPairing)
+    pb = aliased(RoundPairing)
+    rows = await db.execute(
+        select(Match.court_id, pa.player_a_id, pa.player_b_id,
+               pb.player_a_id, pb.player_b_id)
+        .join(pa, pa.id == Match.pairing_a_id)
+        .join(pb, pb.id == Match.pairing_b_id)
+        .where(Match.tournament_id == tournament_id)
+    )
+    counts: dict[int, list[int]] = {}
+    for cid, a, b, c, d in rows.all():
+        i = idx.get(cid)
+        if i is None:
+            continue
+        for p in (a, b, c, d):
+            counts.setdefault(p, [0] * len(court_ids))[i] += 1
+    return counts
 
 
 async def is_multi_court_tournament(db: AsyncSession, tournament_id: int) -> bool:
@@ -730,6 +757,10 @@ async def add_matches(
 
     rounds_data = compute_rounds(shuffle_sides(schedule), per_round)
     court_ids = await _court_ids(db, tournament_id)
+    if len(court_ids) >= 2:
+        prior_counts = await _court_usage_counts(db, tournament_id, court_ids)
+        rounds_data = plan_balanced_court_assignments(
+            rounds_data, court_ids, prior_counts)
     for round_idx, round_matches in enumerate(rounds_data, start=1):
         r = Round(tournament_id=tournament_id, round_number=last_num + round_idx)
         db.add(r)
@@ -929,6 +960,8 @@ async def reschedule_schedule(
     schedule = shuffle_sides(schedule)          # 与开赛/追加同口径，抹掉"名单靠前者总在左队"
     rounds_data = compute_rounds(schedule, per_round)
     court_ids = await _court_ids(db, tournament_id)
+    if len(court_ids) >= 2:
+        rounds_data = plan_balanced_court_assignments(rounds_data, court_ids)
 
     # 新轮次接在最大轮号之后。正常情况下待删的轮次就是全部（一场没开打），
     # 所以 last_num 会是 0、新赛程从第 1 轮开始；照查不误是为了将来规则宽松时不用改这里。
@@ -1411,6 +1444,10 @@ async def withdraw_player(
             court_ids = await _court_ids(db, tournament_id)
 
     if new_rounds_data:
+        if len(court_ids) >= 2:
+            prior_counts = await _court_usage_counts(db, tournament_id, court_ids)
+            new_rounds_data = plan_balanced_court_assignments(
+                new_rounds_data, court_ids, prior_counts)
         last_num = (await db.execute(
             select(func.max(Round.round_number)).where(Round.tournament_id == tournament_id)
         )).scalar() or 0

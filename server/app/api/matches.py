@@ -3,7 +3,7 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import lazyload, noload
+from sqlalchemy.orm import lazyload, noload, aliased
 from app.core.database import get_db
 from app.core.security import require_user
 from app.core.audit import audit, get_client_ip
@@ -1117,6 +1117,31 @@ async def next_up(
     }
 
 
+async def _player_court_counts(db: AsyncSession, tournament_id: int,
+                               court_ids: list[int], player_ids,
+                               exclude_match_id: int) -> dict[int, dict[int, int]]:
+    """这几位选手在已落库比赛里各片场地的出场次数（不含正在分配的这一场）。"""
+    target = set(player_ids)
+    court_set = set(court_ids)
+    pa = aliased(RoundPairing)
+    pb = aliased(RoundPairing)
+    rows = await db.execute(
+        select(Match.court_id, pa.player_a_id, pa.player_b_id,
+               pb.player_a_id, pb.player_b_id)
+        .join(pa, pa.id == Match.pairing_a_id)
+        .join(pb, pb.id == Match.pairing_b_id)
+        .where(Match.tournament_id == tournament_id, Match.id != exclude_match_id)
+    )
+    counts: dict[int, dict[int, int]] = {p: {} for p in target}
+    for cid, a, b, c, d in rows.all():
+        if cid not in court_set:
+            continue
+        for p in (a, b, c, d):
+            if p in target:
+                counts[p][cid] = counts[p].get(cid, 0) + 1
+    return counts
+
+
 async def _assign_start_court(db: AsyncSession, tournament_id: int,
                               match: Match) -> bool:
     """开打那一刻给这场分配一片**此刻空着的**场地，并写进 `matches.court_id`。
@@ -1128,7 +1153,8 @@ async def _assign_start_court(db: AsyncSession, tournament_id: int,
     与现实脱节，界面上的场地号就会说假话（曾经按"轮内第几场"推导，结果两场
     同时都显示"2号场"）。
 
-    规则：本场计划用的那片场地如果空着就沿用它；否则挑一片**没有进行中比赛**的。
+    规则：在**此刻空着的场地**里挑一片，让这场比赛 4 位选手各自的「本赛事至今
+    各场地次数」尽量均衡（计划场地并列时优先沿用）；只有一片空着就直接用它。
     两片都占着 → 返回 False，调用方据此拒绝开打（物理上不可能两场同时在一片场地上）。
 
     必须在取到开打咨询锁之后调用（见 `_ensure_can_start`），
@@ -1149,12 +1175,41 @@ async def _assign_start_court(db: AsyncSession, tournament_id: int,
         )
     )).scalars().all()
     occupied = {cid for cid in ongoing if cid is not None}
-    if match.court_id in courts and match.court_id not in occupied:
-        return True
     free = [cid for cid in courts if cid not in occupied]
     if not free:
         return False
-    match.court_id = free[0]
+    planned = match.court_id if match.court_id in free else None
+    chosen = planned if planned is not None else free[0]
+
+    # 两片以上空着且知道这场是哪 4 个人：按每个人场地次数均衡来挑。
+    # （直接调用测试里的假 match 没有 pairing_a_id，走上面的原逻辑：有计划的沿用计划）
+    pa_id = getattr(match, "pairing_a_id", None)
+    pb_id = getattr(match, "pairing_b_id", None)
+    if len(free) > 1 and pa_id is not None and pb_id is not None:
+        rows = await db.execute(
+            select(RoundPairing.player_a_id, RoundPairing.player_b_id)
+            .where(RoundPairing.id.in_([pa_id, pb_id]))
+        )
+        players = [p for pair in rows.all() for p in pair]
+        if len(players) == 4:
+            counts = await _player_court_counts(
+                db, tournament_id, courts, players, match.id)
+
+            def _penalty(cid):
+                total = 0
+                for p in players:
+                    arr = [counts[p].get(x, 0) + (1 if x == cid else 0)
+                           for x in courts]
+                    total += max(arr) - min(arr)
+                return total
+
+            chosen = min(
+                free,
+                key=lambda cid: (_penalty(cid),
+                                 0 if cid == planned else 1,
+                                 courts.index(cid)),
+            )
+    match.court_id = chosen
     return True
 
 

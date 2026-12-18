@@ -17,6 +17,7 @@ from app.engine.scheduler import (
     fairness_step,
     generate_round_schedule,
     matches_per_round,
+    plan_balanced_court_assignments,
     use_round_engine,
 )
 
@@ -202,3 +203,22 @@ def test_partner_counts_are_even_for_11_players_55_matches():
         partners[_pair_key(*t2)] += 1
     assert len(partners) == 55
     assert set(partners.values()) == {2}, sorted(partners.values())
+
+
+def test_planned_court_assignment_is_balanced_per_player():
+    """计划场地不只全场均衡：每个选手两片场地的次数也要尽量均衡（不能 13/7）。"""
+    players = list(range(11))
+    schedule = generate_round_schedule(players, 55, 2)
+    rounds = compute_rounds(schedule, 2)
+    planned = plan_balanced_court_assignments(rounds, [101, 102])
+    counts = Counter()
+    for round_matches in planned:
+        for slot, match in enumerate(round_matches):
+            t1, t2 = match[0], match[1]
+            for p in (*t1, *t2):
+                counts[(p, slot)] += 1
+    for p in players:
+        assert abs(counts[(p, 0)] - counts[(p, 1)]) <= 2, (p, counts[(p, 0)], counts[(p, 1)])
+    # 只重排了每轮内的场次顺序，不改对阵/轮次
+    for before, after in zip(rounds, planned):
+        assert sorted(map(str, before)) == sorted(map(str, after))

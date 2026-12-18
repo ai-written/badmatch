@@ -24,7 +24,7 @@ engine_api._round_engine_plan）：
 import math
 import random
 from collections import Counter, defaultdict
-from itertools import combinations
+from itertools import combinations, permutations
 
 # ---- 评分权重 ----
 # 各项惩罚与 played/cool_down 是相加到一起比较的，量级必须可比：
@@ -573,6 +573,100 @@ def _partner_balanced_schedule(players, total_matches: int, per_round: int = 1,
                 if reference_quality is not None and q < reference_quality:
                     return best
     return best
+
+
+def plan_balanced_court_assignments(rounds_data, court_ids, prior_counts=None):
+    """把每轮的若干场比赛分配到各片场地，让每个选手在各片场地的次数尽量均衡。
+
+    只对 ≥2 片场地生效（单场地没有可分配的余地）。`rounds_data` 的元素是
+    `compute_rounds` 的产物；返回同样结构的列表，但每轮内的场次可重排 ——
+    调用方用「第 i 项 → court_ids[i]」预填场地即可（最后一轮不足时按前 k 片）。
+    `prior_counts`: {player_id: [已使用各场地次数]}（追加/退赛补排时接已落库的部分）。
+
+    目标：每人 `Σ_i c_i^2` 尽量小（总场次固定时等价于在各片场地尽量均分）。
+    每轮只有 k! 种排法（2 片场地=2 种、3 片=6 种），用固定种子的退火挑全局较优，
+    结果可复现。该函数只重排每轮场次顺序，不改对阵/轮次/人员。
+    """
+    c = len(court_ids)
+    if c < 2:
+        return rounds_data
+    rounds = [list(r) for r in rounds_data]
+    if any(len(r) > c for r in rounds):
+        # 防御：一轮场次比场地还多时（正常 per_round <= 场地数）不做分配
+        return rounds_data
+    # 每轮：原场次下标的各种排列（order[slot] = 放到第 slot 片场地的是原第几场）
+    options = []
+    for round_matches in rounds:
+        k = len(round_matches)
+        if k <= 1 or k > c:
+            options.append([tuple(range(k))])
+        else:
+            options.append(list(permutations(range(k))))
+
+    # 预计算每个选项给各玩家各场地的 +1 贡献
+    add = []     # add[ri][oi] = list of (player, slot)
+    for ri, round_matches in enumerate(rounds):
+        by_opt = []
+        for order in options[ri]:
+            items = []
+            for slot, mi in enumerate(order):
+                (a, b), (d, e), *_ = round_matches[mi]
+                items.extend((p, slot) for p in (a, b, d, e))
+            by_opt.append(items)
+        add.append(by_opt)
+
+    counts = {}
+    if prior_counts:
+        for p, arr in prior_counts.items():
+            counts[p] = list(arr) + [0] * max(0, c - len(arr))
+    choice = [0] * len(rounds)
+    score = sum(v * v for arr in counts.values() for v in arr)
+
+    def _apply(ri, oi, sign):
+        nonlocal score
+        for p, slot in add[ri][oi]:
+            arr = counts.setdefault(p, [0] * c)
+            old = arr[slot]
+            new = old + sign
+            score += new * new - old * old
+            arr[slot] = new
+
+    for ri in range(len(rounds)):
+        _apply(ri, 0, 1)
+    best_choice = choice[:]
+    best_score = score
+
+    if any(len(opts) > 1 for opts in options):
+        rnd = random.Random(0)
+        iters = 30000
+        t0 = 4.0
+        cur_score = score
+        for it in range(iters):
+            ri = rnd.randrange(len(rounds))
+            if len(options[ri]) == 1:
+                continue
+            old = choice[ri]
+            new = rnd.randrange(len(options[ri]))
+            if new == old:
+                continue
+            _apply(ri, old, -1)
+            _apply(ri, new, 1)
+            choice[ri] = new
+            if score <= cur_score or rnd.random() < math.exp(
+                    -(score - cur_score) / max(0.01, t0 * (1 - it / iters))):
+                cur_score = score
+                if score < best_score:
+                    best_score = score
+                    best_choice = choice[:]
+            else:
+                choice[ri] = old
+                _apply(ri, new, -1)
+                _apply(ri, old, 1)
+    out = []
+    for ri, round_matches in enumerate(rounds):
+        order = options[ri][best_choice[ri]]
+        out.append([round_matches[mi] for mi in order])
+    return out
 
 
 def fairness_step(num_players: int) -> int:
