@@ -1,3 +1,4 @@
+# 部署链路测试：验证 改码 → tag → CI → 宿主机自动 pull/up（可删）
 import os, logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
