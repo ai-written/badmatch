@@ -1,0 +1,90 @@
+name: Publish Docker images
+
+# 推送 git tag 即发布：server/client 镜像各推两个标签，与本地 publish.sh / publish.ps1 一致
+#   hsiangleev/badmatch:server-<tag> / client-<tag>   —— 可回溯到某次发布
+#   hsiangleev/badmatch:server-latest / client-latest —— docker-compose.prod.yml 实际使用的标签
+# 需要在仓库 Settings → Secrets and variables → Actions 中配置：
+#   DOCKERHUB_USERNAME  Docker Hub 用户名（镜像在 hsiangleev 名下，填 hsiangleev）
+#   DOCKERHUB_TOKEN     Docker Hub Access Token（Read & Write，不要用登录密码）
+on:
+  push:
+    tags:
+      # 只匹配不含 "/" 的 tag（Docker 标签不允许）。例如：git tag v1.0.0 && git push origin v1.0.0
+      - '*'
+
+# 两次发布并发时 latest 的最终指向不确定，串行执行
+concurrency:
+  group: docker-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_REPO: hsiangleev/badmatch
+
+jobs:
+  build:
+    name: Build and push ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      # server 失败时也把 client 的结果跑完，日志里能一次看到两边的错误；
+      # latest 在下一个 job 等两边都成功后才更新，不会出现只更新一半
+      fail-fast: false
+      matrix:
+        include:
+          - name: server
+            context: ./server
+            # 本地 Dockerfile 默认用阿里源（适配国内网络）；GitHub runner 在海外，改用官方源更稳
+            build_args: |
+              PIP_INDEX_URL=https://pypi.org/simple
+          - name: client
+            context: ./client
+            build_args: ""
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.name }}
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          build-args: ${{ matrix.build_args }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:${{ matrix.name }}-${{ github.ref_name }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  latest:
+    name: Update latest tags
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Point latest at this tag
+        run: |
+          set -euo pipefail
+          for name in server client; do
+            src="${IMAGE_REPO}:${name}-${GITHUB_REF_NAME}"
+            dst="${IMAGE_REPO}:${name}-latest"
+            echo "-> $dst (from $src)"
+            docker buildx imagetools create -t "$dst" "$src"
+          done

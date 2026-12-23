@@ -50,6 +50,22 @@ docker compose -f docker-compose.prod.yml up -d
 > `pull` 新镜像，还要把仓库里这两个文件同步到服务器（nginx.conf 在 client 镜像内，
 > 所以改它必须换镜像；compose 文件则是服务器上那一份）。只改 `nginx.conf` 不换镜像 = 没有效果。
 
+### 自动发布 Docker 镜像（GitHub Actions）
+
+平时本地仍可用 `publish.sh` / `publish.ps1` 发布；推送 git tag 后，`.github/workflows/docker-publish.yml` 会自动构建并推送。
+
+1. 首次使用先在 GitHub 仓库 **Settings → Secrets and variables → Actions** 添加：
+   - `DOCKERHUB_USERNAME`：Docker Hub 用户名（镜像在 `hsiangleev` 名下，填 `hsiangleev`）
+   - `DOCKERHUB_TOKEN`：Docker Hub Access Token（权限选 Read & Write，不要用登录密码）
+2. 打 tag 并推送：
+
+   ```bash
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+
+   会推送 `hsiangleev/badmatch:server-v1.0.0`、`client-v1.0.0`，两个镜像都构建成功后更新 `server-latest`、`client-latest`（与本地发布脚本行为一致，生产 `docker compose pull` 即可拿到新版）。tag 名需符合 Docker 标签规则（字母、数字、`_`、`.`、`-`，不能含 `/`）。
+
 > 服务启动时会自动执行幂等迁移（补齐 `users.email`、唯一约束、`matches.started_at/ended_at`、`matches.score_version`、`users.token_version` 等缺失列，以及 `matches.tournament_id` 的索引 `ix_matches_tournament_id`），老库升级无需手动执行 SQL。
 
 ### 首次初始化（超级管理员）
