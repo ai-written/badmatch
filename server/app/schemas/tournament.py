@@ -2,6 +2,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
+from app.schemas.settlement import SettlementOut
 
 # 站点本地时区（与 docker-compose 的 TZ/PGTZ、audit 的 _parse_audit_dt 一致）
 SITE_TZ = ZoneInfo("Asia/Shanghai")
@@ -80,6 +81,10 @@ class TournamentCreate(BaseModel):
     # 默认「完整赛程」：每人场次严格相等、重复更少、开赛即可看到完整赛程。
     # 1 片场地 / 8 人及以下时服务端会回落成 balanced（见 tournaments._resolve_schedule_mode）
     schedule_mode: Literal["balanced", "court_first"] = "balanced"
+    # 费用单价（分）：场地每片每 2 小时（默认 ¥40）、球每个（默认 ¥5）。
+    # 创建时缺省用默认值；编辑时 None = 保持原值（见 api/tournaments.update_tournament）。
+    court_price_cents: int | None = Field(default=None, ge=0, le=10_000_000)
+    ball_price_cents: int | None = Field(default=None, ge=0, le=10_000_000)
 
     @field_validator("title")
     @classmethod
@@ -174,6 +179,13 @@ class TournamentDetail(BaseModel):
     started_match_count: int = 0
     total_matches: int | None = None
     points_to_win: int = 11
+    # 费用单价（分）：创建/编辑时填写，结算弹窗据此预填（见 models/tournament.py）
+    court_price_cents: int = 4000
+    ball_price_cents: int = 500
+    # 费用结算快照：结束后由房主/管理员填写，未填写时为 None
+    settlement: SettlementOut | None = None
+    # 开赛名单人数（player_stats 全部行，含赛中退赛）—— 结算弹窗里展示「N 人平摊」用
+    roster_count: int = 0
     registration_open_at: datetime | None = None
     # 排赛模式：balanced 完整赛程 / court_first 边打边排（见 models/tournament.py）
     schedule_mode: str = "balanced"

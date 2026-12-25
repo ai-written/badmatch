@@ -11,7 +11,10 @@ from app.models.user import User
 from app.models.round import Match, MatchStatus, Notification
 from app.models.tournament import (
     Tournament, TournamentStatus, Registration, PlayerStats, Court, TimeSlot,
+    TournamentSettlement,
 )
+from app.core.settlement import DEFAULT_COURT_PRICE_CENTS, DEFAULT_BALL_PRICE_CENTS
+from app.api.settlement import settlement_out
 from app.core.websocket import manager
 from app.core.mailer import send_tournament_invite
 from app.engine.scheduler import (
@@ -355,6 +358,15 @@ async def _create_tournament(
         registration_open_at=registration_open_at,
         # 排赛模式：1 片场地时自动回落成 balanced（见 _resolve_schedule_mode）
         schedule_mode=_resolve_schedule_mode(data.schedule_mode, data.courts),
+        # 费用单价（分）：缺省用默认值（场地 ¥40/片/2小时、球 ¥5/个）
+        court_price_cents=(
+            data.court_price_cents if data.court_price_cents is not None
+            else DEFAULT_COURT_PRICE_CENTS
+        ),
+        ball_price_cents=(
+            data.ball_price_cents if data.ball_price_cents is not None
+            else DEFAULT_BALL_PRICE_CENTS
+        ),
     )
     db.add(t)
     await db.flush()
@@ -509,6 +521,10 @@ async def delete_tournament(
     # delete player stats and notifications
     await db.execute(delete(PlayerStats).where(PlayerStats.tournament_id == tournament_id))
     await db.execute(delete(Notification).where(Notification.tournament_id == tournament_id))
+    # 费用结算快照（有外键指向 tournaments，不先删会挡住删除）
+    await db.execute(delete(TournamentSettlement).where(
+        TournamentSettlement.tournament_id == tournament_id
+    ))
     from app.models.tournament import Court, TimeSlot
     courts = await db.execute(select(Court).where(Court.tournament_id == tournament_id))
     for court in courts.scalars().all():
@@ -633,6 +649,8 @@ async def update_tournament(
         "total_matches": t.total_matches,
         "points_to_win": t.points_to_win,
         "registration_open_at": t.registration_open_at,
+        "court_price_cents": t.court_price_cents,
+        "ball_price_cents": t.ball_price_cents,
     }
 
     t.title = data.title
@@ -650,6 +668,11 @@ async def update_tournament(
     t.registration_open_at = registration_open_at
     # 排赛模式：报名中可改，开赛后锁定（上面 assert_can_edit 只允许 open 状态）
     t.schedule_mode = _resolve_schedule_mode(data.schedule_mode, data.courts)
+    # 费用单价：传了就改，没传（None）保持原值 —— 老客户端 PUT 整个表单不会把单价冲回默认
+    if data.court_price_cents is not None:
+        t.court_price_cents = data.court_price_cents
+    if data.ball_price_cents is not None:
+        t.ball_price_cents = data.ball_price_cents
     await _replace_courts(t.id, data.courts, db)
 
     def _jsonable(v):
@@ -1042,6 +1065,15 @@ async def _tournament_detail(t: Tournament, db: AsyncSession, user: User | None 
         )
         is_registered = reg.scalar_one_or_none() is not None
 
+    # 开赛名单人数（player_stats 全部行，含赛中退赛）：结算「N 人平摊」的口径
+    roster_count = (await db.execute(
+        select(func.count(PlayerStats.id)).where(PlayerStats.tournament_id == t.id)
+    )).scalar() or 0
+    # 费用结算快照（结束后填写；未填为 None）
+    settlement_row = (await db.execute(
+        select(TournamentSettlement).where(TournamentSettlement.tournament_id == t.id)
+    )).scalar_one_or_none()
+
     # 「在场」= 未退赛 + 账号未禁用（与裁判候选人池 _active_player_ids 同一口径）。
     # 报名中还没有 PlayerStats，此时有效报名就等于在场，不必多查一次库；
     # 开赛后必须以 PlayerStats 为准：退赛只把 PlayerStats 置失效的场景（历史数据）
@@ -1073,6 +1105,10 @@ async def _tournament_detail(t: Tournament, db: AsyncSession, user: User | None 
         status=t.status.value,
             total_matches=t.total_matches,
             points_to_win=t.points_to_win,
+        court_price_cents=t.court_price_cents,
+        ball_price_cents=t.ball_price_cents,
+        settlement=settlement_out(settlement_row) if settlement_row else None,
+        roster_count=roster_count,
         registration_open_at=t.registration_open_at,
         schedule_mode=t.schedule_mode or "balanced",
         # 库里存的是开赛时选定的"意图"，这里返回的是**当下还成立才为真**的有效值：

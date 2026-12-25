@@ -11,6 +11,7 @@ from app.api.matches import router as match_router
 from app.api.rankings import router as ranking_router
 from app.api.referee import router as referee_router
 from app.api.engine_api import router as engine_router
+from app.api.settlement import router as settlement_router
 from app.api.notifications import router as notification_router
 from app.api.poster import router as poster_router
 from app.core.config import get_settings
@@ -92,6 +93,7 @@ app.include_router(match_router)
 app.include_router(ranking_router)
 app.include_router(referee_router)
 app.include_router(engine_router)
+app.include_router(settlement_router)
 app.include_router(notification_router)
 app.include_router(poster_router)
 

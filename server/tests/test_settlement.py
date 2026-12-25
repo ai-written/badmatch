@@ -1,0 +1,118 @@
+"""费用结算计算的单元测试（纯函数，不需要库/起服务）。
+
+口径（用户确认）：
+- 场地费：每片场地按「每 2 小时单价」计，时长不是 2 小时按 时长/2 折算；片数可改
+- 球费：球数 × 每球单价
+- 参与人 = 开赛名单（player_stats 全部行，含赛中退赛）；房主不参赛不摊；报名期取消不算
+- 人均四舍五入到分，除不尽的尾差计入房主那份（房主不在名单时差额由房主自己消化）
+"""
+import pytest
+
+from app.core.settlement import (
+    DEFAULT_BALL_PRICE_CENTS,
+    DEFAULT_COURT_PRICE_CENTS,
+    calc_court_fee_cents,
+    calc_settlement,
+    fmt_cents,
+    round_half_up_div,
+)
+
+
+def test_defaults_match_product_spec():
+    assert DEFAULT_COURT_PRICE_CENTS == 4000  # ¥40 / 片 / 2 小时
+    assert DEFAULT_BALL_PRICE_CENTS == 500    # ¥5 / 个
+
+
+def test_basic_settlement_two_courts_two_hours_ten_balls():
+    # 2 片 × ¥40 + 10 个 × ¥5 = ¥130，8 人 → 人均 ¥16.25
+    calc = calc_settlement(
+        court_count=2, court_price_cents=4000, slot_minutes=120,
+        ball_count=10, ball_price_cents=500,
+        participant_ids=[1, 2, 3, 4, 5, 6, 7, 8], creator_id=1,
+    )
+    assert calc["court_fee_cents"] == 8000
+    assert calc["ball_fee_cents"] == 5000
+    assert calc["total_cents"] == 13000
+    assert calc["per_person_cents"] == 1625
+    assert calc["host_amount_cents"] == 1625
+    assert sum(calc["amounts"].values()) == 13000
+
+
+def test_court_fee_prorates_by_duration():
+    # 19:00~22:00 共 180 分钟 = 1.5 倍单价：¥40 → ¥60 / 片
+    assert calc_court_fee_cents(1, 4000, 180) == 6000
+    assert calc_court_fee_cents(2, 4000, 180) == 12000
+    assert calc_court_fee_cents(1, 4000, 120) == 4000
+    # 90 分钟 = 0.75 倍：¥40 × 0.75 = ¥30
+    assert calc_court_fee_cents(1, 4000, 90) == 3000
+    # 折算到分四舍五入：¥33.33 × 1.5 = ¥49.995 → ¥50.00
+    assert calc_court_fee_cents(1, 3333, 180) == 5000
+    assert calc_court_fee_cents(0, 4000, 120) == 0
+
+
+def test_rounding_remainder_goes_to_host():
+    # 总额 ¥100，3 人：人均 33.333… → 33.33，房主付 100 - 66.66 = 33.34
+    calc = calc_settlement(
+        court_count=1, court_price_cents=10000, slot_minutes=120,
+        ball_count=0, ball_price_cents=500,
+        participant_ids=[10, 11, 12], creator_id=10,
+    )
+    assert calc["total_cents"] == 10000
+    assert calc["per_person_cents"] == 3333
+    assert calc["host_amount_cents"] == 3334
+    assert calc["amounts"] == {10: 3334, 11: 3333, 12: 3333}
+    assert sum(calc["amounts"].values()) == 10000
+
+
+def test_host_not_participating_pays_nothing():
+    # 房主 99 不在名单里：各人就是人均，差额（≤ 人数-1 分）由房主自己消化
+    calc = calc_settlement(
+        court_count=1, court_price_cents=10000, slot_minutes=120,
+        ball_count=0, ball_price_cents=500,
+        participant_ids=[1, 2, 3], creator_id=99,
+    )
+    assert calc["host_amount_cents"] is None
+    assert calc["amounts"] == {1: 3333, 2: 3333, 3: 3333}
+    assert 99 not in calc["amounts"]
+
+
+def test_withdrawn_players_still_count():
+    # 参与人名单就是开赛名单（含赛中退赛）—— 退赛者照样在 ids 里、照样摊一份
+    calc = calc_settlement(
+        court_count=1, court_price_cents=4000, slot_minutes=120,
+        ball_count=4, ball_price_cents=500,   # 4000 + 2000 = 6000
+        participant_ids=[1, 2, 3, 4, 5, 6], creator_id=1,
+    )
+    assert calc["participant_count"] == 6
+    assert calc["per_person_cents"] == 1000
+    assert len(calc["amounts"]) == 6
+
+
+def test_zero_balls_is_allowed():
+    calc = calc_settlement(
+        court_count=1, court_price_cents=4000, slot_minutes=120,
+        ball_count=0, ball_price_cents=500,
+        participant_ids=[1, 2, 3, 4], creator_id=1,
+    )
+    assert calc["ball_fee_cents"] == 0
+    assert calc["total_cents"] == 4000
+    assert calc["per_person_cents"] == 1000
+
+
+def test_no_participants_raises():
+    with pytest.raises(ValueError):
+        calc_settlement(
+            court_count=1, court_price_cents=4000, slot_minutes=120,
+            ball_count=4, ball_price_cents=500,
+            participant_ids=[], creator_id=1,
+        )
+
+
+def test_round_half_up_and_formatting():
+    assert round_half_up_div(1, 2) == 1
+    assert round_half_up_div(5, 2) == 3
+    assert round_half_up_div(10000, 3) == 3333
+    assert fmt_cents(13000) == "¥130.00"
+    assert fmt_cents(3334) == "¥33.34"
+    assert fmt_cents(5) == "¥0.05"
+    assert fmt_cents(0) == "¥0.00"

@@ -111,6 +111,7 @@ import ShareImageOverlay from '@/components/ShareImageOverlay.vue'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { useResumeRefresh } from '@/composables/useResumeRefresh'
 import { useGoBack } from '@/composables/useGoBack'
+import { useCostNotify } from '@/composables/useCostNotify'
 import { buildRankDetail } from '@/utils/rankDetail'
 import AppHero from '@/components/AppHero.vue'
 
@@ -118,6 +119,8 @@ const route = useRoute()
 const auth = useAuthStore()
 const tid = Number(route.params.id)
 const { lastMessage } = useWebSocket(tid)
+// 收到「费用已结算 / 已更新」广播时给参与人弹顶部通知（非参与人不弹）
+useCostNotify(tid, lastMessage)
 const { goBack } = useGoBack()
 const refreshing = ref(false)
 const ranking = ref<any>(null)

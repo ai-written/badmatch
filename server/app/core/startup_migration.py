@@ -361,6 +361,27 @@ async def run_startup_migrations(conn: AsyncConnection) -> None:
                 )
             )
 
+    # 费用单价（分）：场地 ¥40/片/2小时、球 ¥5/个。老赛事回填默认值（它们从没填过，
+    # 默认值就是产品口径；之后在结算时仍可临时改）。新表 tournament_settlements 由
+    # create_all 建，不需要在这里补。
+    if await _table_exists(conn, "tournaments"):
+        if not await _column_exists(conn, "tournaments", "court_price_cents"):
+            logger.info("migration: adding tournaments.court_price_cents column")
+            await conn.execute(
+                text(
+                    "ALTER TABLE tournaments "
+                    "ADD COLUMN court_price_cents INTEGER NOT NULL DEFAULT 4000"
+                )
+            )
+        if not await _column_exists(conn, "tournaments", "ball_price_cents"):
+            logger.info("migration: adding tournaments.ball_price_cents column")
+            await conn.execute(
+                text(
+                    "ALTER TABLE tournaments "
+                    "ADD COLUMN ball_price_cents INTEGER NOT NULL DEFAULT 500"
+                )
+            )
+
     # 自增序列对齐（幂等）：修一次就够，但每次启动都检查一遍，
     # 这样「用 dump 恢复过数据库」之后也不用记得手工执行 setval。
     await _ensure_fk_indexes(conn)

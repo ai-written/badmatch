@@ -56,6 +56,46 @@
 
       <p class="detail-desc" v-if="tournament.description">{{ tournament.description }}</p>
 
+      <!-- 费用结算（结束后显示）：房主/管理员填写或修改；参与人看到自己应付多少。
+           自动收尾（比赛打完 / 人数不足）没有点击动作，房主从这里补填。 -->
+      <div class="settle-card" v-if="tournament.status === 'finished' && (settlement || canManage)">
+        <div class="settle-head">
+          <span class="settle-title">费用结算</span>
+          <span v-if="settlement && canManage" class="settle-edit" @click="openSettlementForm">修改</span>
+        </div>
+        <template v-if="settlement">
+          <div class="settle-total">
+            <span class="settle-amount">{{ fmtYuan(settlement.total_cents) }}</span>
+            <span class="settle-per">{{ settlement.participant_count }} 人平摊 · 人均 {{ fmtYuan(settlement.per_person_cents) }}</span>
+          </div>
+          <div class="settle-lines">
+            <div class="settle-line">
+              <span>场地 {{ settlement.court_count }} 片 × {{ fmtYuan(settlement.court_price_cents) }}<template v-if="settlement.slot_minutes !== 120">（{{ settlement.slot_minutes / 60 }} 小时）</template></span>
+              <span>{{ fmtYuan(settlement.court_fee_cents) }}</span>
+            </div>
+            <div class="settle-line">
+              <span>球 {{ settlement.ball_count }} 个 × {{ fmtYuan(settlement.ball_price_cents) }}</span>
+              <span>{{ fmtYuan(settlement.ball_fee_cents) }}</span>
+            </div>
+          </div>
+          <div class="settle-mine" v-if="mySettlementAmount != null">
+            你应付 <b>{{ fmtYuan(mySettlementAmount) }}</b>
+          </div>
+          <div class="settle-people">
+            <span
+              v-for="p in settlement.participants" :key="p.user_id"
+              class="settle-person" :class="{ me: p.user_id === auth.user?.id }"
+            >
+              {{ p.username }} {{ fmtYuan(p.amount_cents) }}
+            </span>
+          </div>
+        </template>
+        <template v-else>
+          <p class="settle-empty">本场费用尚未结算</p>
+          <van-button v-if="canManage" size="small" type="primary" round plain @click="openSettlementForm">填写费用</van-button>
+        </template>
+      </div>
+
       <div class="action-block" v-if="tournament.status === 'open'">
         <div v-if="openLocked" class="reg-countdown">距报名开放还有 {{ countdownText }}</div>
         <van-button type="primary" block round :loading="submitting" :disabled="submitting || tournament.is_registered || openLocked || regFull" @click="doRegister">
@@ -280,6 +320,65 @@
       </div>
     </van-popup>
 
+    <!-- 结束赛事：顺手填「使用球数」（可留空，结束后在费用结算卡片补填） -->
+    <van-popup v-model:show="showEndSheet" position="bottom" round class="vh-sheet vh-45">
+      <div class="picker-toolbar">
+        <span @click="showEndSheet = false">取消</span>
+        <span class="picker-title">结束赛事</span>
+      </div>
+      <div class="vh-sheet-body">
+        <p class="settle-hint">提前结束赛事？结束后无法恢复。</p>
+        <van-cell-group inset>
+          <van-field v-model="endBallCount" label="使用球数" type="digit" placeholder="可留空，结束后再填">
+            <template #extra><span class="settle-unit">个</span></template>
+          </van-field>
+        </van-cell-group>
+        <p class="settle-hint">
+          填写后立即按「场地 {{ defaultCourtCount }} 片 × {{ fmtYuan(tournament?.court_price_cents ?? DEFAULT_COURT_PRICE_CENTS) }}
+          + 球数 × {{ fmtYuan(tournament?.ball_price_cents ?? DEFAULT_BALL_PRICE_CENTS) }}」均摊并通知参与人；
+          留空则结束后在详情页「费用结算」里填写。
+        </p>
+        <div class="settle-actions">
+          <van-button type="danger" block round :loading="submitting" :disabled="submitting" @click="confirmEndTournament">确认结束</van-button>
+        </div>
+      </div>
+    </van-popup>
+
+    <!-- 费用结算填写 / 修改（结束后，房主 / 管理员 / 超管） -->
+    <van-popup v-model:show="showSettlementSheet" position="bottom" round class="vh-sheet vh-65" lock-scroll>
+      <div class="picker-toolbar">
+        <span @click="showSettlementSheet = false">取消</span>
+        <span class="picker-title">费用结算</span>
+      </div>
+      <div class="vh-sheet-body">
+        <van-cell-group inset style="margin-top:10px">
+          <van-field v-model="settleForm.court_count" label="场地数" type="digit" placeholder="1">
+            <template #extra><span class="settle-unit">片</span></template>
+          </van-field>
+          <van-field v-model="settleForm.court_price" label="场地单价" type="number" placeholder="40">
+            <template #extra><span class="settle-unit">元/片/2小时</span></template>
+          </van-field>
+          <van-field v-model="settleForm.ball_count" label="使用球数" type="digit" placeholder="0">
+            <template #extra><span class="settle-unit">个</span></template>
+          </van-field>
+          <van-field v-model="settleForm.ball_price" label="球单价" type="number" placeholder="5">
+            <template #extra><span class="settle-unit">元/个</span></template>
+          </van-field>
+        </van-cell-group>
+        <div class="settle-preview" v-if="settlePreview">
+          共 <b>{{ fmtYuan(settlePreview.totalCents) }}</b>（场地 {{ fmtYuan(settlePreview.courtFeeCents) }} + 球 {{ fmtYuan(settlePreview.ballFeeCents) }}），
+          {{ rosterCount }} 人平摊，人均 <b>{{ fmtYuan(settlePreview.perPersonCents) }}</b>
+        </div>
+        <p class="settle-hint">
+          参与人数 = 开赛名单（含赛中退赛），共 {{ rosterCount }} 人；房主不参赛不摊。
+          除不尽的尾差计入房主那份。<template v-if="slotMinutes !== 120">本场时长 {{ slotMinutes / 60 }} 小时，场地费已按 2 小时单价折算。</template>
+        </p>
+        <div class="settle-actions">
+          <van-button type="primary" block round :loading="submitting" :disabled="submitting" @click="submitSettlement">确认结算</van-button>
+        </div>
+      </div>
+    </van-popup>
+
     <!-- 房主/管理员点报名者的头像：看战绩，或把 TA 移出名单
          （报名中 = 代取消报名；进行中 = 代退赛，未开打的轮次会重排） -->
     <van-action-sheet
@@ -306,7 +405,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import api from '@/api/client'
@@ -320,6 +419,11 @@ import RankHistoryChart from '@/components/RankHistoryChart.vue'
 import AppHero from '@/components/AppHero.vue'
 import { detectIsIOS, isWeChatUA } from '@/utils/shareEnv'
 import { showToast, showConfirmDialog, showLoadingToast, showFailToast } from 'vant'
+import { useCostNotify } from '@/composables/useCostNotify'
+import {
+  DEFAULT_COURT_PRICE_CENTS, DEFAULT_BALL_PRICE_CENTS,
+  calcSettlementPreview, fmtYuan, slotMinutesOf, yuanToCents,
+} from '@/utils/settlement'
 
 const route = useRoute()
 const router = useRouter()
@@ -327,6 +431,8 @@ const auth = useAuthStore()
 const { goBack } = useGoBack()
 const tid = Number(route.params.id)
 const { lastMessage } = useWebSocket(tid)
+// 收到「费用已结算 / 已更新」广播时给参与人弹顶部通知（非参与人不弹）
+useCostNotify(tid, lastMessage)
 
 const refreshing = ref(false)
 const tournament = ref<any>(null)
@@ -435,6 +541,84 @@ const canAssignAllReferees = computed(() => {
   if ((t.pending_referee_count ?? 0) <= 0) return false
   return canManage.value || !!t.is_on_site
 })
+
+/* ---------------- 费用结算 ---------------- */
+// 结算快照随赛事详情一起返回（未结算为 null）
+const settlement = computed<any>(() => tournament.value?.settlement || null)
+// 我在结算里的应付金额（不在开赛名单里 → null，不显示「你应付」）
+const mySettlementAmount = computed<number | null>(() => {
+  const s = settlement.value
+  const uid = auth.user?.id
+  if (!s || !uid) return null
+  const mine = (s.participants || []).find((p: any) => p.user_id === uid)
+  return mine ? mine.amount_cents : null
+})
+// 本场时长（分钟，按一片场地的时间段算；不是 2 小时时场地费按时长折算）
+const slotMinutes = computed(() => slotMinutesOf(tournament.value?.courts || []))
+// 默认片数 = 赛事登记的场地数（没登记场地行按 1 片）
+const defaultCourtCount = computed(() => (tournament.value?.courts?.length || 0) || 1)
+// 开赛名单人数（含赛中退赛）—— 结算平摊的口径
+const rosterCount = computed(() => Number(tournament.value?.roster_count || 0))
+const showEndSheet = ref(false)
+const endBallCount = ref('')
+const showSettlementSheet = ref(false)
+const settleForm = reactive({
+  court_count: '1',
+  court_price: '40',
+  ball_count: '',
+  ball_price: '5',
+})
+// 弹窗里的实时预览（与后端同一套口径，见 utils/settlement.ts；权威结果以服务端为准）
+const settlePreview = computed(() => {
+  const n = rosterCount.value
+  if (n <= 0) return null
+  const courtCount = Math.max(1, parseInt(String(settleForm.court_count), 10) || 0)
+  const ballCount = Math.max(0, parseInt(String(settleForm.ball_count), 10) || 0)
+  return calcSettlementPreview({
+    courtCount,
+    courtPriceCents: yuanToCents(settleForm.court_price, DEFAULT_COURT_PRICE_CENTS),
+    slotMinutes: slotMinutes.value,
+    ballCount,
+    ballPriceCents: yuanToCents(settleForm.ball_price, DEFAULT_BALL_PRICE_CENTS),
+    participantCount: n,
+  })
+})
+function openSettlementForm() {
+  const t = tournament.value
+  const s = t?.settlement
+  settleForm.court_count = String(s?.court_count ?? defaultCourtCount.value)
+  settleForm.court_price = String(
+    (s?.court_price_cents ?? t?.court_price_cents ?? DEFAULT_COURT_PRICE_CENTS) / 100
+  )
+  settleForm.ball_count = s ? String(s.ball_count) : ''
+  settleForm.ball_price = String(
+    (s?.ball_price_cents ?? t?.ball_price_cents ?? DEFAULT_BALL_PRICE_CENTS) / 100
+  )
+  showSettlementSheet.value = true
+}
+async function submitSettlement() {
+  const courtRaw = String(settleForm.court_count ?? '').trim()
+  const ballRaw = String(settleForm.ball_count ?? '').trim()
+  if (!/^\d+$/.test(courtRaw) || Number(courtRaw) < 1) {
+    showToast('场地数请填至少 1 片')
+    return
+  }
+  if (!/^\d+$/.test(ballRaw)) {
+    showToast('请填写使用球数（没有用球填 0）')
+    return
+  }
+  await withSubmitting(async () => {
+    await api.post(`/tournaments/${route.params.id}/settlement`, {
+      court_count: Number(courtRaw),
+      court_price_cents: yuanToCents(settleForm.court_price, DEFAULT_COURT_PRICE_CENTS),
+      ball_count: Number(ballRaw),
+      ball_price_cents: yuanToCents(settleForm.ball_price, DEFAULT_BALL_PRICE_CENTS),
+    })
+    showSettlementSheet.value = false
+    showToast(settlement.value ? '费用已更新' : '费用已结算')
+    await fetchDetail()
+  })
+}
 function openEdit() {
   router.push(`/tournament/${tid}/edit`)
 }
@@ -1087,11 +1271,23 @@ async function doDelete() {
   })
 }
 
-async function doEndTournament() {
+// 提前结束：先弹底部面板（顺手填「使用球数」，可留空；结束后在费用结算卡片补填）
+function doEndTournament() {
+  endBallCount.value = ''
+  showEndSheet.value = true
+}
+async function confirmEndTournament() {
+  const raw = String(endBallCount.value ?? '').trim()
+  if (raw !== '' && !/^\d+$/.test(raw)) {
+    showToast('球数请填非负整数')
+    return
+  }
   await withSubmitting(async () => {
-    try { await showConfirmDialog({ title: '确认结束', message: '提前结束赛事？结束后无法恢复。' }) } catch { return }
-    await api.post(`/tournaments/${route.params.id}/end-tournament`)
-    showToast('赛事已结束')
+    // 留空 = 只结束不结算（自动收尾路径同样如此），之后在详情页补填
+    const body = raw === '' ? {} : { ball_count: Number(raw) }
+    const res = await api.post(`/tournaments/${route.params.id}/end-tournament`, body)
+    showEndSheet.value = false
+    showToast(res.data?.settled ? '赛事已结束，费用已结算' : '赛事已结束')
     await fetchDetail()
   })
 }
@@ -1118,7 +1314,7 @@ watch(lastMessage, (msg) => {
   // tournament_updated：有人改了赛事信息（名称/地点/时间/人数）—— 报名或开赛前很常见
   if (t === 'registration_updated' || t === 'tournament_started'
       || t === 'tournament_finished' || t === 'schedule_updated'
-      || t === 'tournament_updated') {
+      || t === 'tournament_updated' || t === 'cost_settled') {
     refreshBothIfNotJustRefreshed()
   }
   // 取消记录弹层开着时跟着刷新：别人刚取消，这边列表要立刻变
@@ -1251,6 +1447,39 @@ onUnmounted(() => {
 /* 导航栏右侧可能同时有「分享海报」和「删除」两个图标，拉开间距免得点错 */
 .nav-right { display: inline-flex; align-items: center; gap: 14px; }
 .creator-block { padding: 10px 12px; }
+/* ---- 费用结算卡片 ---- */
+.settle-card {
+  margin: 0 12px 12px; padding: 15px; background: #fff; border-radius: 18px;
+  box-shadow: 0 4px 14px rgba(17, 45, 90, .07);
+}
+.settle-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.settle-title { font-size: 15px; font-weight: 600; color: #2b3444; }
+.settle-edit { font-size: 13px; color: #1989fa; cursor: pointer; padding: 2px 0 2px 8px; }
+.settle-total { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 10px; }
+.settle-amount { font-size: 24px; font-weight: 800; color: #e5602c; font-variant-numeric: tabular-nums; }
+.settle-per { font-size: 12.5px; color: #78849a; }
+.settle-lines { border-top: 1px dashed #eef2f7; padding-top: 8px; margin-bottom: 8px; }
+.settle-line { display: flex; justify-content: space-between; font-size: 12.5px; color: #5b626d; line-height: 1.9; }
+.settle-mine {
+  display: flex; align-items: baseline; gap: 6px; font-size: 14px; color: #2b3444;
+  padding: 8px 10px; margin-bottom: 8px; border-radius: 10px; background: #fff7ef;
+}
+.settle-mine b { font-size: 18px; color: #e5602c; font-variant-numeric: tabular-nums; }
+.settle-people { display: flex; flex-wrap: wrap; gap: 6px; }
+.settle-person {
+  font-size: 11.5px; color: #5b626d; background: #f2f5f9; border-radius: 10px;
+  padding: 2px 8px; font-variant-numeric: tabular-nums;
+}
+.settle-person.me { color: #fff; background: #4a7ab0; }
+.settle-empty { font-size: 13px; color: #969799; margin: 0 0 10px; }
+.settle-hint { margin: 12px 16px; font-size: 12px; color: #969799; line-height: 1.6; }
+.settle-unit { font-size: 12px; color: #9aa4b2; }
+.settle-preview {
+  margin: 12px 16px 0; padding: 10px 12px; border-radius: 12px; background: #f4f9ff;
+  font-size: 13px; color: #46505f; line-height: 1.6;
+}
+.settle-preview b { color: #e5602c; font-variant-numeric: tabular-nums; }
+.settle-actions { padding: 8px 16px 16px; }
 /* 滚动交给 .vh-sheet-body（main.css）：外壳 flex 列固定，内部只滚一次 */
 .popup-content { padding: 20px; }
 .popup-content h3 { margin-bottom: 14px; font-size: 16px; }

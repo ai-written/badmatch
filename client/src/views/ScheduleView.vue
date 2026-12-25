@@ -245,6 +245,7 @@ import api from '@/api/client'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { useResumeRefresh } from '@/composables/useResumeRefresh'
 import { useGoBack } from '@/composables/useGoBack'
+import { useCostNotify } from '@/composables/useCostNotify'
 import AppHero from '@/components/AppHero.vue'
 import {
   withGlobalIndex, hiddenFinishedIds, renderRounds, filterRounds, playersInRounds,
@@ -352,6 +353,8 @@ async function claimReferee(m: any) {
 
 const tid = Number(route.params.id)
 const { lastMessage } = useWebSocket(tid)
+// 收到「费用已结算 / 已更新」广播时给参与人弹顶部通知（非参与人不弹）
+useCostNotify(tid, lastMessage)
 // 后台静默刷新：实时广播触发，不弹全局「加载中...」。
 // referee_claimed / referee_released 同样要跟：认领、卸任、以及「被顶替」都会改变
 // 卡片上的「裁 X」与「裁判」按钮状态，不接的话别人认领完你这边还是旧样子。

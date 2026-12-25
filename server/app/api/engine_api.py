@@ -12,6 +12,8 @@ from sqlalchemy import select, func, delete
 from sqlalchemy.orm import lazyload, aliased
 from app.core.database import get_db
 from app.core.security import require_user
+from app.api.settlement import apply_settlement, settlement_broadcast
+from app.schemas.settlement import EndTournamentIn
 from app.core.audit import audit, get_client_ip
 from app.core.websocket import manager
 from app.core.jit_schedule import jit_fill, player_genders
@@ -1597,6 +1599,7 @@ async def withdraw_player(
 async def end_tournament(
     tournament_id: int,
     request: Request,
+    data: "EndTournamentIn | None" = None,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1618,11 +1621,39 @@ async def end_tournament(
     if tournament.status != TournamentStatus.ONGOING:
         raise HTTPException(status_code=400, detail="只能结束进行中的赛事")
     tournament.status = TournamentStatus.FINISHED
+    # 结束确认弹窗里顺手填了球数 → 同一个事务里把费用也结算掉（与 status 一起提交）；
+    # 没填（或自动收尾路径）则留空，结束后在详情页「费用结算」卡片里补填
+    settlement = None
+    settlement_updated = False
+    if data is not None and data.ball_count is not None:
+        settlement, settlement_updated = await apply_settlement(
+            db, tournament, ball_count=data.ball_count, court_count=data.court_count,
+        )
+        if settlement.created_by_id is None:
+            settlement.created_by_id = user.id
     # 先提交再广播，避免订阅者回查时赛事状态还是「进行中」
     await db.commit()
     await manager.broadcast(tournament_id, {"type": "tournament_finished"})
+    if settlement is not None:
+        await manager.broadcast(tournament_id, settlement_broadcast(settlement, settlement_updated))
     # 审计放最后（提交 + 广播之后）：写在提交前，提交失败会留下「赛事已结束」的假日志；
     # 写在广播前，手机端提交后立刻切页导致的请求取消会让广播被跳过。
     await audit(user=user, action="tournament_end", target_type="tournament", target_id=tournament.id,
                 detail={"title": tournament.title}, ip=get_client_ip(request), user_agent=request.headers.get("user-agent"))
-    return {"ok": True}
+    if settlement is not None:
+        await audit(
+            user=user, action="tournament_settlement", target_type="tournament", target_id=tournament.id,
+            detail={
+                "updated": settlement_updated,
+                "court_count": settlement.court_count,
+                "court_price_cents": settlement.court_price_cents,
+                "ball_count": settlement.ball_count,
+                "ball_price_cents": settlement.ball_price_cents,
+                "total_cents": settlement.total_cents,
+                "per_person_cents": settlement.per_person_cents,
+                "participant_count": settlement.participant_count,
+                "via": "end_tournament",
+            },
+            ip=get_client_ip(request), user_agent=request.headers.get("user-agent"),
+        )
+    return {"ok": True, "settled": settlement is not None}

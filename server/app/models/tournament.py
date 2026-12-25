@@ -1,7 +1,7 @@
 from datetime import datetime, time
 from sqlalchemy import (
     String, Integer, Boolean, Text, DateTime, Time, UniqueConstraint,
-    ForeignKey, func, Enum as SAEnum,
+    ForeignKey, func, Enum as SAEnum, JSON,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 import enum
@@ -55,6 +55,16 @@ class Tournament(Base):
     )
     end_date: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     max_participants: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 费用单价（单位：**分**，避免浮点误差）：创建/编辑时填写，开赛后锁定。
+    #   court_price_cents = 每片场地每 2 小时的单价（默认 ¥40）
+    #   ball_price_cents  = 每个球的单价（默认 ¥5）
+    # 结算时（结束后）可临时覆盖，实际用的数值另存在 tournament_settlements 快照里。
+    court_price_cents: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=4000, server_default="4000"
+    )
+    ball_price_cents: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=500, server_default="500"
+    )
     status: Mapped[TournamentStatus] = mapped_column(
         SAEnum(TournamentStatus), default=TournamentStatus.OPEN
     )
@@ -120,6 +130,47 @@ class PlayerStats(Base):
 
     tournament: Mapped["Tournament"] = relationship(back_populates="player_stats")
     user: Mapped["User"] = relationship(back_populates="player_stats")
+
+
+class TournamentSettlement(Base):
+    """赛事费用结算快照（一赛事一行，结束后由房主/管理员填写，可改）。
+
+    为什么单独一张表 + 存快照，而不是在 tournaments 上堆字段：
+    - 参与人名单与每人应付金额在**填写那一刻**固化下来。结束后账号被禁用、改名、
+      退赛标记变动，都不该让"当时说的数"变掉；
+    - 重复填写（修改费用）覆盖同一行，updated_at 更新，前端据 updated 提示「已更新」。
+    金额一律以**分**为单位的整数存储（不存浮点）。
+    """
+    __tablename__ = "tournament_settlements"
+    __table_args__ = (
+        UniqueConstraint("tournament_id", name="uq_tournament_settlements_tournament"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    tournament_id: Mapped[int] = mapped_column(
+        ForeignKey("tournaments.id"), nullable=False, index=True
+    )
+    # 计算参数快照（结算时可临时改，不必回写 tournaments 的单价）
+    court_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    court_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    slot_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=120)
+    ball_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    ball_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 计算结果（分）
+    court_fee_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    ball_fee_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    per_person_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 房主在开赛名单里时他应付的金额（含四舍五入尾差）；房主不参赛时为 NULL
+    host_amount_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    participant_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 参与人快照：[{"user_id": 1, "username": "张三", "amount_cents": 3000}, ...]
+    participants: Mapped[list] = mapped_column(JSON, nullable=False)
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
 class Court(Base):
