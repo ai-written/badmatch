@@ -48,11 +48,15 @@ export function calcSettlementPreview(o: SettlementPreviewInput): SettlementPrev
   const courtFeeCents = calcCourtFeeCents(o.courtCount, o.courtPriceCents, o.slotMinutes)
   const ballFeeCents = Math.max(0, Math.floor(o.ballCount || 0)) * Math.max(0, Math.floor(o.ballPriceCents || 0))
   const totalCents = courtFeeCents + ballFeeCents
+  // 与后端一致：四舍五入到分；极端小总额下若 per×(n-1) 会超过总额（房主那份会变负数），
+  // 退回向下取整（见 server/app/core/settlement.py）
+  let perPersonCents = roundHalfUpDiv(totalCents, n)
+  if (perPersonCents * (n - 1) > totalCents) perPersonCents = Math.floor(totalCents / n)
   return {
     courtFeeCents,
     ballFeeCents,
     totalCents,
-    perPersonCents: roundHalfUpDiv(totalCents, n),
+    perPersonCents,
   }
 }
 

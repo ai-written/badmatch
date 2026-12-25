@@ -431,8 +431,10 @@ const auth = useAuthStore()
 const { goBack } = useGoBack()
 const tid = Number(route.params.id)
 const { lastMessage } = useWebSocket(tid)
+// 自己刚提交结算的那次广播不弹顶部通知（页面已 toast + 卡片已刷新）
+let ownSettleAt = 0
 // 收到「费用已结算 / 已更新」广播时给参与人弹顶部通知（非参与人不弹）
-useCostNotify(tid, lastMessage)
+useCostNotify(tid, lastMessage, { shouldNotify: () => Date.now() - ownSettleAt > 5000 })
 
 const refreshing = ref(false)
 const tournament = ref<any>(null)
@@ -568,12 +570,15 @@ const settleForm = reactive({
   ball_count: '',
   ball_price: '5',
 })
-// 弹窗里的实时预览（与后端同一套口径，见 utils/settlement.ts；权威结果以服务端为准）
+// 弹窗里的实时预览（与后端同一套口径，见 utils/settlement.ts；权威结果以服务端为准）。
+// 球数没填时不给预览 —— 不然会拿「0 个球」算出一个看似已确定的人均，容易误读
 const settlePreview = computed(() => {
   const n = rosterCount.value
   if (n <= 0) return null
+  const ballRaw = String(settleForm.ball_count ?? '').trim()
+  if (!/^\d+$/.test(ballRaw)) return null
   const courtCount = Math.max(1, parseInt(String(settleForm.court_count), 10) || 0)
-  const ballCount = Math.max(0, parseInt(String(settleForm.ball_count), 10) || 0)
+  const ballCount = parseInt(ballRaw, 10)
   return calcSettlementPreview({
     courtCount,
     courtPriceCents: yuanToCents(settleForm.court_price, DEFAULT_COURT_PRICE_CENTS),
@@ -607,6 +612,14 @@ async function submitSettlement() {
     showToast('请填写使用球数（没有用球填 0）')
     return
   }
+  if (Number(courtRaw) > 10) {
+    showToast('场地数最多 10 片')
+    return
+  }
+  if (Number(ballRaw) > 9999) {
+    showToast('使用球数最多 9999 个')
+    return
+  }
   await withSubmitting(async () => {
     await api.post(`/tournaments/${route.params.id}/settlement`, {
       court_count: Number(courtRaw),
@@ -614,6 +627,7 @@ async function submitSettlement() {
       ball_count: Number(ballRaw),
       ball_price_cents: yuanToCents(settleForm.ball_price, DEFAULT_BALL_PRICE_CENTS),
     })
+    ownSettleAt = Date.now()
     showSettlementSheet.value = false
     showToast(settlement.value ? '费用已更新' : '费用已结算')
     await fetchDetail()
@@ -1282,10 +1296,15 @@ async function confirmEndTournament() {
     showToast('球数请填非负整数')
     return
   }
+  if (raw !== '' && Number(raw) > 9999) {
+    showToast('使用球数最多 9999 个')
+    return
+  }
   await withSubmitting(async () => {
     // 留空 = 只结束不结算（自动收尾路径同样如此），之后在详情页补填
     const body = raw === '' ? {} : { ball_count: Number(raw) }
     const res = await api.post(`/tournaments/${route.params.id}/end-tournament`, body)
+    if (res.data?.settled) ownSettleAt = Date.now()
     showEndSheet.value = false
     showToast(res.data?.settled ? '赛事已结束，费用已结算' : '赛事已结束')
     await fetchDetail()

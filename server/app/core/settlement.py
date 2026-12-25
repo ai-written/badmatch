@@ -66,6 +66,12 @@ def calc_settlement(
     if creator_id is not None and creator_id in amounts:
         # 尾差归房主：他应付 总额 − 其他人 × 人均，保证所有人加起来正好等于总额
         host_amount = total - per * (n - 1)
+        if host_amount < 0:
+            # 极端边界（总额极小、人均不足 1 分时，四舍五入后的 per × (n-1) 会超过总额，
+            # 房主那份算出负数）—— 退到向下取整，保证没人应付负数、加起来仍等于总额
+            per = total // n
+            amounts = {uid: per for uid in ids}
+            host_amount = total - per * (n - 1)
         amounts[creator_id] = host_amount
     return {
         "court_fee_cents": court_fee,

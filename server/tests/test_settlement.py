@@ -116,3 +116,18 @@ def test_round_half_up_and_formatting():
     assert fmt_cents(3334) == "¥33.34"
     assert fmt_cents(5) == "¥0.05"
     assert fmt_cents(0) == "¥0.00"
+
+
+def test_tiny_total_never_makes_host_amount_negative():
+    # 总额 3 分、5 人：四舍五入后人均 1 分，若仍按 总额 − 4×1 算房主会得到 -1 分。
+    # 这种情况应退回向下取整：人均 0 分、房主承担 3 分，没人应付负数且总额对得上。
+    calc = calc_settlement(
+        court_count=1, court_price_cents=3, slot_minutes=120,
+        ball_count=0, ball_price_cents=500,
+        participant_ids=[1, 2, 3, 4, 5], creator_id=1,
+    )
+    assert calc["total_cents"] == 3
+    assert calc["per_person_cents"] == 0
+    assert calc["host_amount_cents"] == 3
+    assert all(v >= 0 for v in calc["amounts"].values())
+    assert sum(calc["amounts"].values()) == 3

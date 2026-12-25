@@ -14,10 +14,16 @@ import { fmtYuan } from '@/utils/settlement'
  * 非参与人（围观者、不参赛的房主/管理员）不弹：他们不需要知道谁该转多少钱，
  * 结果在详情页「费用结算」卡片里看得到。
  */
-export function useCostNotify(tournamentId: number, lastMessage: Ref<any>) {
+export function useCostNotify(
+  tournamentId: number,
+  lastMessage: Ref<any>,
+  opts?: { shouldNotify?: () => boolean },
+) {
   const auth = useAuthStore()
   watch(lastMessage, async (msg) => {
     if (msg?.type !== 'cost_settled') return
+    // 自己刚提交的那次不弹（页面已 toast + 卡片已刷新，再弹一条是重复反馈）
+    if (opts?.shouldNotify && !opts.shouldNotify()) return
     try {
       if (!auth.user) {
         try { await auth.fetchMe() } catch { /* 拿不到身份就不弹 */ }

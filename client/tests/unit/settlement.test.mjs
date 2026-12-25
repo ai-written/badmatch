@@ -50,6 +50,12 @@ test('预览：除不尽时人均向下舍到分（尾差由后端记在房主�
   })
   assert.equal(p?.totalCents, 10000)
   assert.equal(p?.perPersonCents, 3333)
+  // 极小总额：3 分 / 5 人，四舍五入会得到 1 分/人（4 人就是 4 分 > 总额），应退回向下取整
+  const tiny = calcSettlementPreview({
+    courtCount: 1, courtPriceCents: 3, slotMinutes: 120,
+    ballCount: 0, ballPriceCents: 500, participantCount: 5,
+  })
+  assert.equal(tiny?.perPersonCents, 0)
   assert.equal(calcSettlementPreview({
     courtCount: 1, courtPriceCents: 4000, slotMinutes: 120,
     ballCount: 0, ballPriceCents: 500, participantCount: 0,
