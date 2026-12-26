@@ -62,8 +62,11 @@ jobs:
           build-args: ${{ matrix.build_args }}
           tags: |
             ${{ env.IMAGE_REPO }}:${{ matrix.name }}-${{ github.ref_name }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          # 用 Docker Hub 上的 registry cache，跨 tag 发布可共享。
+          # 不能用 type=gha：GitHub Actions 缓存按 Git ref 隔离，每次发版都是新 tag，
+          # 新 tag 读不到上一个 tag 的缓存，依赖层会每次重下。
+          cache-from: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache-${{ matrix.name }}
+          cache-to: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache-${{ matrix.name }},mode=max
 
   latest:
     name: Update latest tags
