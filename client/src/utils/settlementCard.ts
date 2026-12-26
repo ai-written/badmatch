@@ -144,23 +144,23 @@ export async function renderSettlementCard(opt: SettlementShareOptions): Promise
   ctx.font = font(24)
   ctx.fillText(`费用结算 · ${n} 人平摊`, PAD, 146)
 
-  /* ---- 总费用 / 人均 ---- */
+  /* ---- 人均（重点）/ 总费用 ---- */
+  const perApprox = n > 0 && opt.totalCents !== opt.perPersonCents * n
   ctx.textAlign = 'left'
   ctx.fillStyle = '#969799'
   ctx.font = font(22)
-  ctx.fillText('总费用', PAD, summaryTop + 14)
+  ctx.fillText(`人均${perApprox ? '约' : ''}`, PAD, summaryTop + 14)
   ctx.fillStyle = '#e5602c'
   ctx.font = font(58, 'bold')
-  ctx.fillText(fmtYuan(opt.totalCents), PAD, summaryTop + 62)
+  ctx.fillText(fmtYuan(opt.perPersonCents), PAD, summaryTop + 62)
 
   ctx.textAlign = 'right'
   ctx.fillStyle = '#5b626d'
   ctx.font = font(24)
   ctx.fillText(`${n} 人平摊`, W - PAD, summaryTop + 38)
-  ctx.fillStyle = '#1989fa'
+  ctx.fillStyle = '#2b3444'
   ctx.font = font(26, 'bold')
-  const perApprox = n > 0 && opt.totalCents !== opt.perPersonCents * n
-  ctx.fillText(`人均${perApprox ? '约' : ''} ${fmtYuan(opt.perPersonCents)}`, W - PAD, summaryTop + 78)
+  ctx.fillText(`总费用 ${fmtYuan(opt.totalCents)}`, W - PAD, summaryTop + 78)
 
   /* ---- 计算过程卡片 ---- */
   const cardX = PAD
