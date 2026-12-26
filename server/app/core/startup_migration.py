@@ -414,6 +414,43 @@ async def run_startup_migrations(conn: AsyncConnection) -> None:
                 )
             )
 
+    # v1.0.8 的单位迁移把所有旧赛事单价都折半了；但 v1.0.4 之前创建的赛事如果从未
+    # 填写过费用结算，它带的其实只是旧默认值（¥40/片/2小时 → 折半后 ¥20/片/小时）。
+    # 这类没有结算快照的旧赛事应直接使用现在的新默认 ¥40/片/小时；
+    # 已有结算快照的旧赛事保留原快照，历史金额不变。
+    if await _table_exists(conn, "tournaments") and await _column_exists(
+        conn, "tournaments", "court_price_cents"
+    ):
+        if not await _migration_applied(conn, "court_price_old_default_unsettled_to_40"):
+            logger.info(
+                "migration: restoring ¥40/h default for unsettled old tournaments"
+            )
+            if await _table_exists(conn, "tournament_settlements"):
+                await conn.execute(
+                    text(
+                        "UPDATE tournaments t "
+                        "SET court_price_cents = 4000 "
+                        "WHERE t.court_price_cents = 2000 "
+                        "AND NOT EXISTS ("
+                        "  SELECT 1 FROM tournament_settlements s "
+                        "  WHERE s.tournament_id = t.id"
+                        ")"
+                    )
+                )
+            else:
+                await conn.execute(
+                    text(
+                        "UPDATE tournaments "
+                        "SET court_price_cents = 4000 "
+                        "WHERE court_price_cents = 2000"
+                    )
+                )
+            await _mark_migration(conn, "court_price_old_default_unsettled_to_40")
+    else:
+        # 全新库：没有历史赛事；先记上标记，避免首次建表后下次启动再跑这条迁移
+        await _migration_applied(conn, "court_price_old_default_unsettled_to_40")
+        await _mark_migration(conn, "court_price_old_default_unsettled_to_40")
+
     # 费用结算的额外费用明细：[{"name": "额外球费", "amount_cents": 800}, ...]。
     # 老结算单没有这一项，回填空数组；金额仍以分为单位。
     if await _table_exists(conn, "tournament_settlements"):
