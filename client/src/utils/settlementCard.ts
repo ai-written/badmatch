@@ -193,10 +193,11 @@ export async function renderSettlementCard(opt: SettlementShareOptions): Promise
       ctx.stroke()
       y += CALC_DIVIDER_H
     }
-    const labelColor = line.emphasis === 'total' ? '#e5602c'
-      : line.emphasis === 'per' ? '#1677e0' : '#8a94a6'
-    const formulaColor = line.emphasis === 'total' ? '#e5602c'
-      : line.emphasis === 'per' ? '#1677e0' : '#2b3444'
+    // 颜色语义：人均用橙红色（与左上角主金额一致），总费用用蓝色
+    const labelColor = line.emphasis === 'total' ? '#1677e0'
+      : line.emphasis === 'per' ? '#e5602c' : '#8a94a6'
+    const formulaColor = line.emphasis === 'total' ? '#1677e0'
+      : line.emphasis === 'per' ? '#e5602c' : '#2b3444'
     const weight = line.emphasis ? 'bold' : 'normal'
     ctx.textAlign = 'left'
     ctx.fillStyle = labelColor
