@@ -358,7 +358,7 @@ async def _create_tournament(
         registration_open_at=registration_open_at,
         # 排赛模式：1 片场地时自动回落成 balanced（见 _resolve_schedule_mode）
         schedule_mode=_resolve_schedule_mode(data.schedule_mode, data.courts),
-        # 费用单价（分）：缺省用默认值（场地 ¥40/片/2小时、球 ¥5/个）
+        # 费用单价（分）：缺省用默认值（场地 ¥80/片/2小时、球 ¥5/个）
         court_price_cents=(
             data.court_price_cents if data.court_price_cents is not None
             else DEFAULT_COURT_PRICE_CENTS

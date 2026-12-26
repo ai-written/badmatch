@@ -19,8 +19,28 @@ from app.core.settlement import (
 
 
 def test_defaults_match_product_spec():
-    assert DEFAULT_COURT_PRICE_CENTS == 4000  # ¥40 / 片 / 2 小时
+    assert DEFAULT_COURT_PRICE_CENTS == 8000  # ¥80 / 片 / 2 小时
     assert DEFAULT_BALL_PRICE_CENTS == 500    # ¥5 / 个
+
+
+def test_extra_fee_input_validation():
+    from pydantic import ValidationError
+
+    from app.schemas.settlement import SettlementIn
+
+    ok = SettlementIn(ball_count=4, extra_fees=[{"name": " 额外球费 ", "amount_cents": 800}])
+    assert ok.extra_fees[0].name == "额外球费"
+    assert ok.extra_fees[0].amount_cents == 800
+
+    with pytest.raises(ValidationError):
+        SettlementIn(ball_count=4, extra_fees=[{"name": "   ", "amount_cents": 800}])
+    with pytest.raises(ValidationError):
+        SettlementIn(ball_count=4, extra_fees=[{"name": "额外球费", "amount_cents": -1}])
+    with pytest.raises(ValidationError):
+        SettlementIn(
+            ball_count=4,
+            extra_fees=[{"name": f"费用{i}", "amount_cents": 100} for i in range(21)],
+        )
 
 
 def test_basic_settlement_two_courts_two_hours_ten_balls():
@@ -36,6 +56,44 @@ def test_basic_settlement_two_courts_two_hours_ten_balls():
     assert calc["per_person_cents"] == 1625
     assert calc["host_amount_cents"] == 1625
     assert sum(calc["amounts"].values()) == 13000
+
+
+def test_extra_fees_are_added_to_total_and_shared():
+    # 1 片 ¥80 + 4 个球 × ¥5 + 额外球费 ¥8 + 水费 ¥12 = ¥120，4 人 → 人均 ¥30
+    calc = calc_settlement(
+        court_count=1, court_price_cents=8000, slot_minutes=120,
+        ball_count=4, ball_price_cents=500,
+        extra_fees=[
+            {"name": "额外球费", "amount_cents": 800},
+            {"name": "水费", "amount_cents": 1200},
+            {"name": "  ", "amount_cents": 999},   # 名称为空的行忽略
+            {"name": "零元项", "amount_cents": 0},  # 0 元行忽略
+        ],
+        participant_ids=[1, 2, 3, 4], creator_id=1,
+    )
+    assert calc["court_fee_cents"] == 8000
+    assert calc["ball_fee_cents"] == 2000
+    assert calc["extra_fee_cents"] == 2000
+    assert calc["extra_fees"] == [
+        {"name": "额外球费", "amount_cents": 800},
+        {"name": "水费", "amount_cents": 1200},
+    ]
+    assert calc["total_cents"] == 12000
+    assert calc["per_person_cents"] == 3000
+    assert calc["host_amount_cents"] == 3000
+    assert sum(calc["amounts"].values()) == 12000
+
+
+def test_no_extra_fees_keeps_existing_result():
+    calc = calc_settlement(
+        court_count=1, court_price_cents=8000, slot_minutes=120,
+        ball_count=0, ball_price_cents=500,
+        participant_ids=[1, 2], creator_id=1,
+    )
+    assert calc["extra_fees"] == []
+    assert calc["extra_fee_cents"] == 0
+    assert calc["total_cents"] == 8000
+    assert calc["per_person_cents"] == 4000
 
 
 def test_court_fee_prorates_by_duration():

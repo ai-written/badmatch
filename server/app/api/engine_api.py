@@ -1649,6 +1649,10 @@ async def end_tournament(
                 "court_price_cents": settlement.court_price_cents,
                 "ball_count": settlement.ball_count,
                 "ball_price_cents": settlement.ball_price_cents,
+                "extra_fee_cents": sum(
+                    max(0, int(f.get("amount_cents") or 0))
+                    for f in (settlement.extra_fees or [])
+                ),
                 "total_cents": settlement.total_cents,
                 "per_person_cents": settlement.per_person_cents,
                 "participant_count": settlement.participant_count,

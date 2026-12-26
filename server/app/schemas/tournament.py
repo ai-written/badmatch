@@ -81,7 +81,7 @@ class TournamentCreate(BaseModel):
     # 默认「完整赛程」：每人场次严格相等、重复更少、开赛即可看到完整赛程。
     # 1 片场地 / 8 人及以下时服务端会回落成 balanced（见 tournaments._resolve_schedule_mode）
     schedule_mode: Literal["balanced", "court_first"] = "balanced"
-    # 费用单价（分）：场地每片每 2 小时（默认 ¥40）、球每个（默认 ¥5）。
+    # 费用单价（分）：场地每片每 2 小时（默认 ¥80）、球每个（默认 ¥5）。
     # 创建时缺省用默认值；编辑时 None = 保持原值（见 api/tournaments.update_tournament）。
     court_price_cents: int | None = Field(default=None, ge=0, le=10_000_000)
     ball_price_cents: int | None = Field(default=None, ge=0, le=10_000_000)
@@ -180,7 +180,7 @@ class TournamentDetail(BaseModel):
     total_matches: int | None = None
     points_to_win: int = 11
     # 费用单价（分）：创建/编辑时填写，结算弹窗据此预填（见 models/tournament.py）
-    court_price_cents: int = 4000
+    court_price_cents: int = 8000
     ball_price_cents: int = 500
     # 费用结算快照：结束后由房主/管理员填写，未填写时为 None
     settlement: SettlementOut | None = None

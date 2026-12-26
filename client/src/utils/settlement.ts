@@ -8,7 +8,7 @@
  * 金额一律用「分」的整数传递与计算，不用浮点。
  */
 
-export const DEFAULT_COURT_PRICE_CENTS = 4000  // ¥40 / 片 / 2 小时
+export const DEFAULT_COURT_PRICE_CENTS = 8000  // ¥80 / 片 / 2 小时
 export const DEFAULT_BALL_PRICE_CENTS = 500    // ¥5 / 个
 export const DEFAULT_SLOT_MINUTES = 120        // 2 小时
 
@@ -31,12 +31,15 @@ export interface SettlementPreviewInput {
   slotMinutes: number
   ballCount: number
   ballPriceCents: number
+  /** 额外费用合计（分）：手动添加的项目，比如「额外球费」8 元 */
+  extraFeeCents?: number
   participantCount: number
 }
 
 export interface SettlementPreview {
   courtFeeCents: number
   ballFeeCents: number
+  extraFeeCents: number
   totalCents: number
   perPersonCents: number
 }
@@ -47,7 +50,8 @@ export function calcSettlementPreview(o: SettlementPreviewInput): SettlementPrev
   if (n <= 0) return null
   const courtFeeCents = calcCourtFeeCents(o.courtCount, o.courtPriceCents, o.slotMinutes)
   const ballFeeCents = Math.max(0, Math.floor(o.ballCount || 0)) * Math.max(0, Math.floor(o.ballPriceCents || 0))
-  const totalCents = courtFeeCents + ballFeeCents
+  const extraFeeCents = Math.max(0, Math.floor(o.extraFeeCents || 0))
+  const totalCents = courtFeeCents + ballFeeCents + extraFeeCents
   // 与后端一致：四舍五入到分；极端小总额下若 per×(n-1) 会超过总额（房主那份会变负数），
   // 退回向下取整（见 server/app/core/settlement.py）
   let perPersonCents = roundHalfUpDiv(totalCents, n)
@@ -55,9 +59,102 @@ export function calcSettlementPreview(o: SettlementPreviewInput): SettlementPrev
   return {
     courtFeeCents,
     ballFeeCents,
+    extraFeeCents,
     totalCents,
     perPersonCents,
   }
+}
+
+export interface SettlementExtraFee {
+  name: string
+  amountCents: number
+}
+
+export interface SettlementFormulaInput {
+  courtCount: number
+  courtPriceCents: number
+  slotMinutes: number
+  ballCount: number
+  ballPriceCents: number
+  courtFeeCents: number
+  ballFeeCents: number
+  totalCents: number
+  perPersonCents: number
+  hostAmountCents?: number | null
+  participantCount: number
+  /** 手动添加的额外费用明细（名称 + 金额分） */
+  extraFees?: SettlementExtraFee[]
+}
+
+export interface SettlementFormulaLine {
+  label: string
+  formula: string
+  emphasis?: 'total' | 'per'
+}
+
+/** 时长文案：整小时显示「3 小时」，否则显示「90 分钟」 */
+export function formatDurationLabel(minutes: number): string {
+  const m = Math.max(0, Math.round(Number(minutes) || 0))
+  return m > 0 && m % 60 === 0 ? `${m / 60} 小时` : `${m} 分钟`
+}
+
+/**
+ * 生成分享图里的「计算过程」文案（纯字符串拼装，不改数值口径）。
+ *
+ * 金额一律使用服务端返回的结算快照字段，保证图上数字与页面/通知一致；
+ * 这里只负责把「怎么算出来的」说清楚。
+ */
+export function buildSettlementFormula(o: SettlementFormulaInput): {
+  lines: SettlementFormulaLine[]
+  notes: string[]
+} {
+  const n = Math.max(0, Math.floor(o.participantCount || 0))
+  const slotMinutes = o.slotMinutes || DEFAULT_SLOT_MINUTES
+  const courtFormula = slotMinutes === DEFAULT_SLOT_MINUTES
+    ? `${o.courtCount} 片 × ${fmtYuan(o.courtPriceCents)}/片/2小时 = ${fmtYuan(o.courtFeeCents)}`
+    : `${o.courtCount} 片 × ${fmtYuan(o.courtPriceCents)} × (${formatDurationLabel(slotMinutes)} ÷ 2 小时) = ${fmtYuan(o.courtFeeCents)}`
+
+  const extraFees = o.extraFees || []
+  const extraTotal = extraFees.reduce((sum, f) => sum + Math.max(0, Math.floor(f.amountCents || 0)), 0)
+  const totalFormula = extraTotal > 0
+    ? `${fmtYuan(o.courtFeeCents)} + ${fmtYuan(o.ballFeeCents)} + ${fmtYuan(extraTotal)} = ${fmtYuan(o.totalCents)}`
+    : `${fmtYuan(o.courtFeeCents)} + ${fmtYuan(o.ballFeeCents)} = ${fmtYuan(o.totalCents)}`
+
+  const lines: SettlementFormulaLine[] = [
+    { label: '场地费', formula: courtFormula },
+    { label: '球费', formula: `${o.ballCount} 个 × ${fmtYuan(o.ballPriceCents)}/个 = ${fmtYuan(o.ballFeeCents)}` },
+    ...extraFees.map((f) => ({
+      label: '额外费用',
+      formula: `${f.name} = ${fmtYuan(f.amountCents)}`,
+    })),
+    {
+      label: '总费用',
+      formula: totalFormula,
+      emphasis: 'total',
+    },
+    {
+      label: '人均',
+      formula: n > 0
+        ? `${fmtYuan(o.totalCents)} ÷ ${n} 人 = ${fmtYuan(o.perPersonCents)}`
+        : '暂无参与人',
+      emphasis: 'per',
+    },
+  ]
+
+  const notes: string[] = []
+  if (slotMinutes !== DEFAULT_SLOT_MINUTES) {
+    notes.push('场地费按 2 小时单价折算时长，每片先折算到分再乘片数')
+  }
+  const remainder = o.totalCents - o.perPersonCents * n
+  if (o.hostAmountCents != null && o.hostAmountCents !== o.perPersonCents) {
+    notes.push(`尾差：房主应付 ${fmtYuan(o.hostAmountCents)} = ${fmtYuan(o.totalCents)} − ${Math.max(0, n - 1)} × ${fmtYuan(o.perPersonCents)}`)
+  } else if (remainder > 0) {
+    notes.push(`尾差 ${fmtYuan(remainder)} 由房主承担`)
+  } else if (remainder < 0) {
+    notes.push(`人均进位后合计多 ${fmtYuan(-remainder)}，由房主承担`)
+  }
+  notes.push('金额以分为单位计算，人均四舍五入到分')
+  return { lines, notes }
 }
 
 /** 分 → `¥12.34` */

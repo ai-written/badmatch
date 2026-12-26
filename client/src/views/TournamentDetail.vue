@@ -61,7 +61,10 @@
       <div class="settle-card" v-if="tournament.status === 'finished' && (settlement || canManage)">
         <div class="settle-head">
           <span class="settle-title">费用结算</span>
-          <span v-if="settlement && canManage" class="settle-edit" @click="openSettlementForm">修改</span>
+          <span class="settle-head-actions">
+            <van-icon v-if="settlement" name="share-o" size="18" class="settle-share" @click="openSettlementShare" />
+            <span v-if="settlement && canManage" class="settle-edit" @click="openSettlementForm">修改</span>
+          </span>
         </div>
         <template v-if="settlement">
           <div class="settle-total">
@@ -76,6 +79,10 @@
             <div class="settle-line">
               <span>球 {{ settlement.ball_count }} 个 × {{ fmtYuan(settlement.ball_price_cents) }}</span>
               <span>{{ fmtYuan(settlement.ball_fee_cents) }}</span>
+            </div>
+            <div class="settle-line" v-for="(fee, idx) in (settlement.extra_fees || [])" :key="idx">
+              <span>额外 · {{ fee.name }}</span>
+              <span>{{ fmtYuan(fee.amount_cents) }}</span>
             </div>
           </div>
           <div class="settle-mine" v-if="mySettlementAmount != null">
@@ -355,7 +362,7 @@
           <van-field v-model="settleForm.court_count" label="场地数" type="digit" placeholder="1">
             <template #extra><span class="settle-unit">片</span></template>
           </van-field>
-          <van-field v-model="settleForm.court_price" label="场地单价" type="number" placeholder="40">
+          <van-field v-model="settleForm.court_price" label="场地单价" type="number" placeholder="80">
             <template #extra><span class="settle-unit">元/片/2小时</span></template>
           </van-field>
           <van-field v-model="settleForm.ball_count" label="使用球数" type="digit" placeholder="0">
@@ -365,13 +372,29 @@
             <template #extra><span class="settle-unit">元/个</span></template>
           </van-field>
         </van-cell-group>
+        <div class="extra-fee-block">
+          <div class="extra-fee-head">
+            <span>额外费用（可选）</span>
+            <span class="extra-add" @click="addExtraFee">+ 添加一项</span>
+          </div>
+          <div v-for="(f, idx) in settleForm.extra_fees" :key="f.key" class="extra-fee-row">
+            <input v-model="f.name" class="extra-name" type="text" maxlength="30" placeholder="项目，如 额外球费" />
+            <input v-model="f.amount" class="extra-amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="金额" />
+            <span class="extra-unit">元</span>
+            <van-icon name="cross" class="extra-del" @click="removeExtraFee(idx)" />
+          </div>
+          <p v-if="!settleForm.extra_fees.length" class="extra-empty">
+            不同价位的球或其他支出可以在这里加一项：比如 5 个球里有 1 个是 8 元的，
+            球数填 4、球单价填 5，再添加「额外球费」8 元。
+          </p>
+        </div>
         <div class="settle-preview" v-if="settlePreview">
-          共 <b>{{ fmtYuan(settlePreview.totalCents) }}</b>（场地 {{ fmtYuan(settlePreview.courtFeeCents) }} + 球 {{ fmtYuan(settlePreview.ballFeeCents) }}），
+          共 <b>{{ fmtYuan(settlePreview.totalCents) }}</b>（场地 {{ fmtYuan(settlePreview.courtFeeCents) }} + 球 {{ fmtYuan(settlePreview.ballFeeCents) }}<template v-if="settlePreview.extraFeeCents > 0"> + 额外 {{ fmtYuan(settlePreview.extraFeeCents) }}</template>），
           {{ rosterCount }} 人平摊，人均 <b>{{ fmtYuan(settlePreview.perPersonCents) }}</b>
         </div>
         <p class="settle-hint">
           参与人数 = 开赛名单（含赛中退赛），共 {{ rosterCount }} 人；房主不参赛不摊。
-          除不尽的尾差计入房主那份。<template v-if="slotMinutes !== 120">本场时长 {{ slotMinutes / 60 }} 小时，场地费已按 2 小时单价折算。</template>
+          额外费用同样计入总额平摊；除不尽的尾差计入房主那份。<template v-if="slotMinutes !== 120">本场时长 {{ slotMinutes / 60 }} 小时，场地费已按 2 小时单价折算。</template>
         </p>
         <div class="settle-actions">
           <van-button type="primary" block round :loading="submitting" :disabled="submitting" @click="submitSettlement">确认结算</van-button>
@@ -402,6 +425,16 @@
       @close="closePoster"
     />
 
+    <!-- 费用结算分享图（含场地费/球费/总额/人均的计算过程 + 每人应付） -->
+    <ShareImageOverlay
+      v-if="settlementShareUrl"
+      :url="settlementShareUrl"
+      :file="settlementShareFile"
+      :file-name="SETTLEMENT_CARD_FILE"
+      :share-title="settlementShareTitle"
+      @close="closeSettlementShare"
+    />
+
 </template>
 
 <script setup lang="ts">
@@ -414,6 +447,7 @@ import { useResumeRefresh } from '@/composables/useResumeRefresh'
 import { useGoBack } from '@/composables/useGoBack'
 import { copyText } from '@/utils/clipboard'
 import { renderSignupPoster, POSTER_FILE } from '@/utils/poster'
+import { renderSettlementCard, SETTLEMENT_CARD_FILE } from '@/utils/settlementCard'
 import ShareImageOverlay from '@/components/ShareImageOverlay.vue'
 import RankHistoryChart from '@/components/RankHistoryChart.vue'
 import AppHero from '@/components/AppHero.vue'
@@ -564,12 +598,78 @@ const rosterCount = computed(() => Number(tournament.value?.roster_count || 0))
 const showEndSheet = ref(false)
 const endBallCount = ref('')
 const showSettlementSheet = ref(false)
+interface ExtraFeeDraft {
+  key: number
+  name: string
+  amount: string
+}
+let extraFeeKey = 0
+function makeExtraFeeDraft(name = '', amount = ''): ExtraFeeDraft {
+  extraFeeKey += 1
+  return { key: extraFeeKey, name, amount }
+}
 const settleForm = reactive({
   court_count: '1',
-  court_price: '40',
+  court_price: '80',
   ball_count: '',
   ball_price: '5',
+  extra_fees: [] as ExtraFeeDraft[],
 })
+const MAX_EXTRA_FEES = 20
+function addExtraFee() {
+  if (settleForm.extra_fees.length >= MAX_EXTRA_FEES) {
+    showToast(`额外费用最多添加 ${MAX_EXTRA_FEES} 项`)
+    return
+  }
+  settleForm.extra_fees.push(makeExtraFeeDraft())
+}
+function removeExtraFee(index: number) {
+  settleForm.extra_fees.splice(index, 1)
+}
+/** 预览用：把当前额外费用草稿里合法的正数金额加起来（空行忽略） */
+const settleExtraFeeCents = computed(() => {
+  let sum = 0
+  for (const f of settleForm.extra_fees) {
+    const raw = String(f.amount ?? '').trim()
+    if (!raw) continue
+    const n = Number(raw)
+    if (Number.isFinite(n) && n > 0) sum += Math.round(n * 100)
+  }
+  return sum
+})
+/** 提交前校验并整理额外费用；有不合法的行就提示并返回 null */
+function collectExtraFees(): { name: string; amount_cents: number }[] | null {
+  if (settleForm.extra_fees.length > MAX_EXTRA_FEES) {
+    showToast(`额外费用最多添加 ${MAX_EXTRA_FEES} 项`)
+    return null
+  }
+  const items: { name: string; amount_cents: number }[] = []
+  for (const f of settleForm.extra_fees) {
+    const name = String(f.name ?? '').trim()
+    const raw = String(f.amount ?? '').trim()
+    if (!name && !raw) continue
+    if (!name) {
+      showToast('请填写额外费用的项目名称')
+      return null
+    }
+    if (!raw) {
+      showToast(`请填写「${name}」的金额`)
+      return null
+    }
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n <= 0) {
+      showToast(`「${name}」的金额请填写大于 0 的数字`)
+      return null
+    }
+    const cents = Math.round(n * 100)
+    if (cents > 10_000_000) {
+      showToast(`「${name}」的金额不能超过 ¥100000`)
+      return null
+    }
+    items.push({ name, amount_cents: cents })
+  }
+  return items
+}
 // 弹窗里的实时预览（与后端同一套口径，见 utils/settlement.ts；权威结果以服务端为准）。
 // 球数没填时不给预览 —— 不然会拿「0 个球」算出一个看似已确定的人均，容易误读
 const settlePreview = computed(() => {
@@ -585,6 +685,7 @@ const settlePreview = computed(() => {
     slotMinutes: slotMinutes.value,
     ballCount,
     ballPriceCents: yuanToCents(settleForm.ball_price, DEFAULT_BALL_PRICE_CENTS),
+    extraFeeCents: settleExtraFeeCents.value,
     participantCount: n,
   })
 })
@@ -599,6 +700,10 @@ function openSettlementForm() {
   settleForm.ball_price = String(
     (s?.ball_price_cents ?? t?.ball_price_cents ?? DEFAULT_BALL_PRICE_CENTS) / 100
   )
+  settleForm.extra_fees = (s?.extra_fees || []).map((f: any) => makeExtraFeeDraft(
+    String(f?.name ?? ''),
+    String((Number(f?.amount_cents) || 0) / 100),
+  ))
   showSettlementSheet.value = true
 }
 async function submitSettlement() {
@@ -620,12 +725,15 @@ async function submitSettlement() {
     showToast('使用球数最多 9999 个')
     return
   }
+  const extraFees = collectExtraFees()
+  if (!extraFees) return
   await withSubmitting(async () => {
     await api.post(`/tournaments/${route.params.id}/settlement`, {
       court_count: Number(courtRaw),
       court_price_cents: yuanToCents(settleForm.court_price, DEFAULT_COURT_PRICE_CENTS),
       ball_count: Number(ballRaw),
       ball_price_cents: yuanToCents(settleForm.ball_price, DEFAULT_BALL_PRICE_CENTS),
+      extra_fees: extraFees,
     })
     ownSettleAt = Date.now()
     showSettlementSheet.value = false
@@ -633,6 +741,60 @@ async function submitSettlement() {
     await fetchDetail()
   })
 }
+
+/* ---------------- 费用结算分享图 ---------------- */
+const settlementShareUrl = ref('')
+const settlementShareFile = ref<File | null>(null)
+const settlementShareTitle = computed(() => {
+  const t = tournament.value?.title
+  return t ? `${t} · 费用结算` : '费用结算'
+})
+
+function closeSettlementShare() {
+  if (settlementShareUrl.value) URL.revokeObjectURL(settlementShareUrl.value)
+  settlementShareUrl.value = ''
+  settlementShareFile.value = null
+}
+
+async function openSettlementShare() {
+  const t = tournament.value
+  const s = settlement.value
+  if (!t || !s) return
+  const toast = showLoadingToast({ message: '正在生成图片…', forbidClick: true, duration: 0 })
+  try {
+    const card = await renderSettlementCard({
+      title: t.title || '羽毛球局',
+      courtCount: s.court_count,
+      courtPriceCents: s.court_price_cents,
+      slotMinutes: s.slot_minutes,
+      ballCount: s.ball_count,
+      ballPriceCents: s.ball_price_cents,
+      courtFeeCents: s.court_fee_cents,
+      ballFeeCents: s.ball_fee_cents,
+      extraFees: (s.extra_fees || []).map((f: any) => ({
+        name: f.name,
+        amountCents: f.amount_cents,
+      })),
+      totalCents: s.total_cents,
+      perPersonCents: s.per_person_cents,
+      hostAmountCents: s.host_amount_cents,
+      participantCount: s.participant_count,
+      hostUserId: t.creator_id,
+      participants: (s.participants || []).map((p: any) => ({
+        ...p,
+        is_me: p.user_id === auth.user?.id,
+      })),
+    })
+    closeSettlementShare()   // 释放上一张的 object URL
+    settlementShareUrl.value = card.url
+    settlementShareFile.value = new File([card.blob], SETTLEMENT_CARD_FILE, { type: 'image/png' })
+  } catch {
+    showFailToast('生成图片失败，请重试')
+  } finally {
+    toast.close()
+  }
+}
+
 function openEdit() {
   router.push(`/tournament/${tid}/edit`)
 }
@@ -1367,6 +1529,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   // 海报的 object URL 不释放会一直占着内存（与积分榜分享图同一处理）
   closePoster()
+  closeSettlementShare()
 })
 </script>
 
@@ -1473,12 +1636,14 @@ onUnmounted(() => {
 }
 .settle-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .settle-title { font-size: 15px; font-weight: 600; color: #2b3444; }
+.settle-head-actions { display: inline-flex; align-items: center; gap: 12px; }
+.settle-share { color: #1989fa; padding: 2px; cursor: pointer; }
 .settle-edit { font-size: 13px; color: #1989fa; cursor: pointer; padding: 2px 0 2px 8px; }
 .settle-total { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 10px; }
 .settle-amount { font-size: 24px; font-weight: 800; color: #e5602c; font-variant-numeric: tabular-nums; }
 .settle-per { font-size: 12.5px; color: #78849a; }
 .settle-lines { border-top: 1px dashed #eef2f7; padding-top: 8px; margin-bottom: 8px; }
-.settle-line { display: flex; justify-content: space-between; font-size: 12.5px; color: #5b626d; line-height: 1.9; }
+.settle-line { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: #5b626d; line-height: 1.9; }
 .settle-mine {
   display: flex; align-items: baseline; gap: 6px; font-size: 14px; color: #2b3444;
   padding: 8px 10px; margin-bottom: 8px; border-radius: 10px; background: #fff7ef;
@@ -1493,6 +1658,19 @@ onUnmounted(() => {
 .settle-empty { font-size: 13px; color: #969799; margin: 0 0 10px; }
 .settle-hint { margin: 12px 16px; font-size: 12px; color: #969799; line-height: 1.6; }
 .settle-unit { font-size: 12px; color: #9aa4b2; }
+.extra-fee-block { margin: 10px 16px 0; padding: 10px 12px; border-radius: 12px; background: #f7f8fa; }
+.extra-fee-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 13px; color: #5b626d; }
+.extra-add { color: #1989fa; font-weight: 600; cursor: pointer; padding: 2px 0 2px 8px; }
+.extra-fee-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
+.extra-fee-row input {
+  min-width: 0; height: 32px; padding: 0 8px; border: 0; outline: 0; border-radius: 8px;
+  background: #fff; color: #2b3444; font-family: inherit; font-size: 13px;
+}
+.extra-name { flex: 1; }
+.extra-amount { width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
+.extra-unit { flex-shrink: 0; font-size: 12px; color: #9aa4b2; }
+.extra-del { flex-shrink: 0; padding: 4px; color: #c8c9cc; font-size: 16px; cursor: pointer; }
+.extra-empty { margin: 4px 0 0; font-size: 12px; color: #969799; line-height: 1.6; }
 .settle-preview {
   margin: 12px 16px 0; padding: 10px 12px; border-radius: 12px; background: #f4f9ff;
   font-size: 13px; color: #46505f; line-height: 1.6;

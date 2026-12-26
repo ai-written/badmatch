@@ -10,10 +10,11 @@ import assert from 'node:assert/strict'
 import {
   DEFAULT_COURT_PRICE_CENTS, DEFAULT_BALL_PRICE_CENTS, DEFAULT_SLOT_MINUTES,
   roundHalfUpDiv, calcCourtFeeCents, calcSettlementPreview, fmtYuan, yuanToCents, slotMinutesOf,
+  buildSettlementFormula, formatDurationLabel,
 } from '../../src/utils/settlement.ts'
 
-test('默认单价与后端一致：场地 ¥40/片/2小时，球 ¥5/个', () => {
-  assert.equal(DEFAULT_COURT_PRICE_CENTS, 4000)
+test('默认单价与后端一致：场地 ¥80/片/2小时，球 ¥5/个', () => {
+  assert.equal(DEFAULT_COURT_PRICE_CENTS, 8000)
   assert.equal(DEFAULT_BALL_PRICE_CENTS, 500)
   assert.equal(DEFAULT_SLOT_MINUTES, 120)
 })
@@ -39,7 +40,19 @@ test('预览：2 片场地 + 10 个球 / 8 人', () => {
     ballCount: 10, ballPriceCents: 500, participantCount: 8,
   })
   assert.deepEqual(p, {
-    courtFeeCents: 8000, ballFeeCents: 5000, totalCents: 13000, perPersonCents: 1625,
+    courtFeeCents: 8000, ballFeeCents: 5000, extraFeeCents: 0, totalCents: 13000, perPersonCents: 1625,
+  })
+})
+
+test('预览：额外费用计入总额并参与人均', () => {
+  // 4 个球 × ¥5 + 额外球费 ¥8 = ¥28，2 人 → 人均 ¥14
+  const p = calcSettlementPreview({
+    courtCount: 0, courtPriceCents: 8000, slotMinutes: 120,
+    ballCount: 4, ballPriceCents: 500, extraFeeCents: 800,
+    participantCount: 2,
+  })
+  assert.deepEqual(p, {
+    courtFeeCents: 0, ballFeeCents: 2000, extraFeeCents: 800, totalCents: 2800, perPersonCents: 1400,
   })
 })
 
@@ -86,4 +99,79 @@ test('时间段分钟数：按场地分组求和取最大，缺省 120', () => {
       { start_time: '20:00:00', end_time: '21:30:00' },
     ] },
   ]), 150)
+})
+
+test('分享图计算过程：场地费 + 球费 → 总费用 → 人均', () => {
+  const { lines, notes } = buildSettlementFormula({
+    courtCount: 2, courtPriceCents: 8000, slotMinutes: 120,
+    ballCount: 10, ballPriceCents: 500,
+    courtFeeCents: 16000, ballFeeCents: 5000, totalCents: 21000,
+    perPersonCents: 2625, hostAmountCents: 2625, participantCount: 8,
+  })
+  assert.deepEqual(lines.map(l => l.label), ['场地费', '球费', '总费用', '人均'])
+  assert.equal(lines[0].formula, '2 片 × ¥80.00/片/2小时 = ¥160.00')
+  assert.equal(lines[1].formula, '10 个 × ¥5.00/个 = ¥50.00')
+  assert.equal(lines[2].formula, '¥160.00 + ¥50.00 = ¥210.00')
+  assert.equal(lines[3].formula, '¥210.00 ÷ 8 人 = ¥26.25')
+  assert.deepEqual(notes, ['金额以分为单位计算，人均四舍五入到分'])
+})
+
+test('分享图计算过程：时长不是 2 小时时写明折算比例', () => {
+  const { lines, notes } = buildSettlementFormula({
+    courtCount: 1, courtPriceCents: 8000, slotMinutes: 180,
+    ballCount: 0, ballPriceCents: 500,
+    courtFeeCents: 12000, ballFeeCents: 0, totalCents: 12000,
+    perPersonCents: 3000, hostAmountCents: 3000, participantCount: 4,
+  })
+  assert.equal(lines[0].formula, '1 片 × ¥80.00 × (3 小时 ÷ 2 小时) = ¥120.00')
+  assert.equal(notes[0], '场地费按 2 小时单价折算时长，每片先折算到分再乘片数')
+  assert.equal(formatDurationLabel(90), '90 分钟')
+  assert.equal(formatDurationLabel(120), '2 小时')
+})
+
+test('分享图计算过程：除不尽时写明房主应付/尾差', () => {
+  // 房主在名单里：房主应付 = 总额 − 其他人 × 人均
+  const inList = buildSettlementFormula({
+    courtCount: 1, courtPriceCents: 10000, slotMinutes: 120,
+    ballCount: 0, ballPriceCents: 500,
+    courtFeeCents: 10000, ballFeeCents: 0, totalCents: 10000,
+    perPersonCents: 3333, hostAmountCents: 3334, participantCount: 3,
+  })
+  assert.equal(inList.notes[0], '尾差：房主应付 ¥33.34 = ¥100.00 − 2 × ¥33.33')
+
+  // 房主不参赛：各人按人均收，尾差由房主自己消化
+  const notInList = buildSettlementFormula({
+    courtCount: 1, courtPriceCents: 10000, slotMinutes: 120,
+    ballCount: 0, ballPriceCents: 500,
+    courtFeeCents: 10000, ballFeeCents: 0, totalCents: 10000,
+    perPersonCents: 3333, hostAmountCents: null, participantCount: 3,
+  })
+  assert.equal(notInList.notes[0], '尾差 ¥0.01 由房主承担')
+
+  // 四舍五入后人均合计比总额多 1 分：多出的部分同样由房主承担
+  const over = buildSettlementFormula({
+    courtCount: 1, courtPriceCents: 500, slotMinutes: 120,
+    ballCount: 0, ballPriceCents: 500,
+    courtFeeCents: 500, ballFeeCents: 0, totalCents: 500,
+    perPersonCents: 167, hostAmountCents: null, participantCount: 3,
+  })
+  assert.equal(over.notes[0], '人均进位后合计多 ¥0.01，由房主承担')
+})
+
+test('分享图计算过程：额外费用逐项列出并计入总额', () => {
+  const { lines } = buildSettlementFormula({
+    courtCount: 0, courtPriceCents: 8000, slotMinutes: 120,
+    ballCount: 4, ballPriceCents: 500,
+    courtFeeCents: 0, ballFeeCents: 2000,
+    totalCents: 4800, perPersonCents: 1200, participantCount: 4,
+    extraFees: [
+      { name: '额外球费', amountCents: 800 },
+      { name: '场地停车费', amountCents: 2000 },
+    ],
+  })
+  assert.deepEqual(lines.map(l => l.label), ['场地费', '球费', '额外费用', '额外费用', '总费用', '人均'])
+  assert.equal(lines[2].formula, '额外球费 = ¥8.00')
+  assert.equal(lines[3].formula, '场地停车费 = ¥20.00')
+  assert.equal(lines[4].formula, '¥0.00 + ¥20.00 + ¥28.00 = ¥48.00')
+  assert.equal(lines[5].formula, '¥48.00 ÷ 4 人 = ¥12.00')
 })

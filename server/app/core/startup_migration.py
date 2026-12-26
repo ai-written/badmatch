@@ -361,7 +361,7 @@ async def run_startup_migrations(conn: AsyncConnection) -> None:
                 )
             )
 
-    # 费用单价（分）：场地 ¥40/片/2小时、球 ¥5/个。老赛事回填默认值（它们从没填过，
+    # 费用单价（分）：场地 ¥80/片/2小时、球 ¥5/个。老赛事回填默认值（它们从没填过，
     # 默认值就是产品口径；之后在结算时仍可临时改）。新表 tournament_settlements 由
     # create_all 建，不需要在这里补。
     if await _table_exists(conn, "tournaments"):
@@ -370,15 +370,34 @@ async def run_startup_migrations(conn: AsyncConnection) -> None:
             await conn.execute(
                 text(
                     "ALTER TABLE tournaments "
-                    "ADD COLUMN court_price_cents INTEGER NOT NULL DEFAULT 4000"
+                    "ADD COLUMN court_price_cents INTEGER NOT NULL DEFAULT 8000"
                 )
             )
+        # 已有库的列默认值也同步到新默认（只改默认，不动已存下来的价格）
+        await conn.execute(
+            text(
+                "ALTER TABLE tournaments "
+                "ALTER COLUMN court_price_cents SET DEFAULT 8000"
+            )
+        )
         if not await _column_exists(conn, "tournaments", "ball_price_cents"):
             logger.info("migration: adding tournaments.ball_price_cents column")
             await conn.execute(
                 text(
                     "ALTER TABLE tournaments "
                     "ADD COLUMN ball_price_cents INTEGER NOT NULL DEFAULT 500"
+                )
+            )
+
+    # 费用结算的额外费用明细：[{"name": "额外球费", "amount_cents": 800}, ...]。
+    # 老结算单没有这一项，回填空数组；金额仍以分为单位。
+    if await _table_exists(conn, "tournament_settlements"):
+        if not await _column_exists(conn, "tournament_settlements", "extra_fees"):
+            logger.info("migration: adding tournament_settlements.extra_fees column")
+            await conn.execute(
+                text(
+                    "ALTER TABLE tournament_settlements "
+                    "ADD COLUMN extra_fees JSON NOT NULL DEFAULT '[]'::json"
                 )
             )
 

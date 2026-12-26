@@ -73,6 +73,7 @@ async def apply_settlement(
     court_count: int | None = None,
     court_price_cents: int | None = None,
     ball_price_cents: int | None = None,
+    extra_fees: list[dict] | None = None,
 ) -> tuple[TournamentSettlement, bool]:
     """计算并写入（或更新）结算快照 + 给每个参与人写站内消息。
 
@@ -101,6 +102,7 @@ async def apply_settlement(
         ball_price_cents=ball_price_cents,
         participant_ids=ids,
         creator_id=tournament.creator_id,
+        extra_fees=extra_fees,
     )
     participants = [
         {"user_id": uid, "username": username, "amount_cents": calc["amounts"][uid]}
@@ -120,6 +122,7 @@ async def apply_settlement(
     s.slot_minutes = slot_minutes
     s.ball_count = ball_count
     s.ball_price_cents = ball_price_cents
+    s.extra_fees = calc["extra_fees"]
     s.court_fee_cents = calc["court_fee_cents"]
     s.ball_fee_cents = calc["ball_fee_cents"]
     s.total_cents = calc["total_cents"]
@@ -133,10 +136,14 @@ async def apply_settlement(
 
     # 站内消息：每个参与人一条，写清他自己应付多少（房主那份可能差几分钱）
     prefix = "【费用已更新】" if updated else ""
+    extra_text = (
+        f" + 额外 {fmt_cents(calc['extra_fee_cents'])}"
+        if calc["extra_fee_cents"] else ""
+    )
     base = (
         f"{prefix}赛事「{tournament.title}」费用已结算："
         f"总费用 {fmt_cents(calc['total_cents'])}"
-        f"（场地 {fmt_cents(calc['court_fee_cents'])} + 球 {fmt_cents(calc['ball_fee_cents'])}），"
+        f"（场地 {fmt_cents(calc['court_fee_cents'])} + 球 {fmt_cents(calc['ball_fee_cents'])}{extra_text}），"
         f"{calc['participant_count']} 人平摊，"
     )
     for p in participants:
@@ -151,6 +158,8 @@ async def apply_settlement(
 
 
 def settlement_out(s: TournamentSettlement) -> SettlementOut:
+    extras = s.extra_fees or []
+    extra_fee_cents = sum(max(0, int(f.get("amount_cents") or 0)) for f in extras)
     return SettlementOut(
         court_count=s.court_count,
         court_price_cents=s.court_price_cents,
@@ -159,6 +168,8 @@ def settlement_out(s: TournamentSettlement) -> SettlementOut:
         ball_price_cents=s.ball_price_cents,
         court_fee_cents=s.court_fee_cents,
         ball_fee_cents=s.ball_fee_cents,
+        extra_fees=extras,
+        extra_fee_cents=extra_fee_cents,
         total_cents=s.total_cents,
         per_person_cents=s.per_person_cents,
         host_amount_cents=s.host_amount_cents,
@@ -173,6 +184,7 @@ def settlement_broadcast(s: TournamentSettlement, updated: bool) -> dict:
     return {
         "type": "cost_settled",
         "total_cents": s.total_cents,
+        "extra_fee_cents": sum(max(0, int(f.get("amount_cents") or 0)) for f in (s.extra_fees or [])),
         "per_person_cents": s.per_person_cents,
         "participant_count": s.participant_count,
         "updated": updated,
@@ -206,6 +218,7 @@ async def upsert_settlement(
         court_count=data.court_count,
         court_price_cents=data.court_price_cents,
         ball_price_cents=data.ball_price_cents,
+        extra_fees=[f.model_dump() for f in data.extra_fees],
     )
     if not updated or s.created_by_id is None:
         s.created_by_id = user.id
@@ -222,6 +235,8 @@ async def upsert_settlement(
             "court_price_cents": s.court_price_cents,
             "ball_count": s.ball_count,
             "ball_price_cents": s.ball_price_cents,
+            "extra_fees": s.extra_fees or [],
+            "extra_fee_cents": sum(max(0, int(f.get("amount_cents") or 0)) for f in (s.extra_fees or [])),
             "total_cents": s.total_cents,
             "per_person_cents": s.per_person_cents,
             "participant_count": s.participant_count,
