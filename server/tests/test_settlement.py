@@ -4,7 +4,7 @@
 - 场地费：每片场地按「每 2 小时单价」计，时长不是 2 小时按 时长/2 折算；片数可改
 - 球费：球数 × 每球单价
 - 参与人 = 开赛名单（player_stats 全部行，含赛中退赛）；房主不参赛不摊；报名期取消不算
-- 人均四舍五入到分，除不尽的尾差计入房主那份（房主不在名单时差额由房主自己消化）
+- 人均向下取整到分，所有人（含房主）付同一个金额；合计可能比总额少几分钱
 """
 import pytest
 
@@ -108,8 +108,8 @@ def test_court_fee_prorates_by_duration():
     assert calc_court_fee_cents(0, 4000, 120) == 0
 
 
-def test_rounding_remainder_goes_to_host():
-    # 总额 ¥100，3 人：人均 33.333… → 33.33，房主付 100 - 66.66 = 33.34
+def test_rounding_floors_per_person_and_all_pay_same():
+    # 总额 ¥100，3 人：人均 33.333… → 向下取整 ¥33.33，三个人都付 ¥33.33
     calc = calc_settlement(
         court_count=1, court_price_cents=10000, slot_minutes=120,
         ball_count=0, ball_price_cents=500,
@@ -117,13 +117,27 @@ def test_rounding_remainder_goes_to_host():
     )
     assert calc["total_cents"] == 10000
     assert calc["per_person_cents"] == 3333
-    assert calc["host_amount_cents"] == 3334
-    assert calc["amounts"] == {10: 3334, 11: 3333, 12: 3333}
-    assert sum(calc["amounts"].values()) == 10000
+    assert calc["host_amount_cents"] == 3333
+    assert calc["amounts"] == {10: 3333, 11: 3333, 12: 3333}
+    assert sum(calc["amounts"].values()) == 9999
+    assert calc["total_cents"] - sum(calc["amounts"].values()) == 1
+
+
+def test_floor_example_100_yuan_split_by_7():
+    # ¥100 ÷ 7 = ¥14.2857… → 每人约 ¥14.28，7 人合计 ¥99.96
+    calc = calc_settlement(
+        court_count=1, court_price_cents=10000, slot_minutes=120,
+        ball_count=0, ball_price_cents=500,
+        participant_ids=list(range(1, 8)), creator_id=1,
+    )
+    assert calc["per_person_cents"] == 1428
+    assert calc["host_amount_cents"] == 1428
+    assert set(calc["amounts"].values()) == {1428}
+    assert sum(calc["amounts"].values()) == 9996
 
 
 def test_host_not_participating_pays_nothing():
-    # 房主 99 不在名单里：各人就是人均，差额（≤ 人数-1 分）由房主自己消化
+    # 房主 99 不在名单里：各人都是向下取整后的人均；零头不摊
     calc = calc_settlement(
         court_count=1, court_price_cents=10000, slot_minutes=120,
         ball_count=0, ball_price_cents=500,
@@ -132,6 +146,7 @@ def test_host_not_participating_pays_nothing():
     assert calc["host_amount_cents"] is None
     assert calc["amounts"] == {1: 3333, 2: 3333, 3: 3333}
     assert 99 not in calc["amounts"]
+    assert sum(calc["amounts"].values()) == 9999
 
 
 def test_withdrawn_players_still_count():
@@ -176,9 +191,8 @@ def test_round_half_up_and_formatting():
     assert fmt_cents(0) == "¥0.00"
 
 
-def test_tiny_total_never_makes_host_amount_negative():
-    # 总额 3 分、5 人：四舍五入后人均 1 分，若仍按 总额 − 4×1 算房主会得到 -1 分。
-    # 这种情况应退回向下取整：人均 0 分、房主承担 3 分，没人应付负数且总额对得上。
+def test_tiny_total_floors_to_zero_for_everyone():
+    # 总额 3 分、5 人：人均向下取整为 0 分，所有人都付 0 分；零头 3 分不摊
     calc = calc_settlement(
         court_count=1, court_price_cents=3, slot_minutes=120,
         ball_count=0, ball_price_cents=500,
@@ -186,6 +200,6 @@ def test_tiny_total_never_makes_host_amount_negative():
     )
     assert calc["total_cents"] == 3
     assert calc["per_person_cents"] == 0
-    assert calc["host_amount_cents"] == 3
-    assert all(v >= 0 for v in calc["amounts"].values())
-    assert sum(calc["amounts"].values()) == 3
+    assert calc["host_amount_cents"] == 0
+    assert calc["amounts"] == {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
+    assert sum(calc["amounts"].values()) == 0

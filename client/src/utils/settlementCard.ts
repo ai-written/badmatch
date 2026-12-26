@@ -6,7 +6,7 @@
  *   场地费 = 片数 × 每片单价（按 2 小时单价折算时长）
  *   球费   = 球数 × 每球单价
  *   总费用 = 场地费 + 球费
- *   人均   = 总费用 ÷ 参与人数（四舍五入到分，尾差归房主）
+ *   人均   = 总费用 ÷ 参与人数（向下取整到分，所有人同价；合计可能略少于总额）
  * 最后列出每个人的应付金额，方便直接发群里对账。
  *
  * 金额全部取自服务端返回的结算快照（不在这里重新算），避免图上数字和页面不一致。
@@ -159,7 +159,8 @@ export async function renderSettlementCard(opt: SettlementShareOptions): Promise
   ctx.fillText(`${n} 人平摊`, W - PAD, summaryTop + 38)
   ctx.fillStyle = '#1989fa'
   ctx.font = font(26, 'bold')
-  ctx.fillText(`人均 ${fmtYuan(opt.perPersonCents)}`, W - PAD, summaryTop + 78)
+  const perApprox = n > 0 && opt.totalCents !== opt.perPersonCents * n
+  ctx.fillText(`人均${perApprox ? '约' : ''} ${fmtYuan(opt.perPersonCents)}`, W - PAD, summaryTop + 78)
 
   /* ---- 计算过程卡片 ---- */
   const cardX = PAD

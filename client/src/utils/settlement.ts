@@ -52,10 +52,8 @@ export function calcSettlementPreview(o: SettlementPreviewInput): SettlementPrev
   const ballFeeCents = Math.max(0, Math.floor(o.ballCount || 0)) * Math.max(0, Math.floor(o.ballPriceCents || 0))
   const extraFeeCents = Math.max(0, Math.floor(o.extraFeeCents || 0))
   const totalCents = courtFeeCents + ballFeeCents + extraFeeCents
-  // 与后端一致：四舍五入到分；极端小总额下若 per×(n-1) 会超过总额（房主那份会变负数），
-  // 退回向下取整（见 server/app/core/settlement.py）
-  let perPersonCents = roundHalfUpDiv(totalCents, n)
-  if (perPersonCents * (n - 1) > totalCents) perPersonCents = Math.floor(totalCents / n)
+  // 与后端一致：人均向下取整到分，所有人同价；合计可能比总额少几分钱
+  const perPersonCents = Math.floor(totalCents / n)
   return {
     courtFeeCents,
     ballFeeCents,
@@ -119,6 +117,8 @@ export function buildSettlementFormula(o: SettlementFormulaInput): {
   const totalFormula = extraTotal > 0
     ? `${fmtYuan(o.courtFeeCents)} + ${fmtYuan(o.ballFeeCents)} + ${fmtYuan(extraTotal)} = ${fmtYuan(o.totalCents)}`
     : `${fmtYuan(o.courtFeeCents)} + ${fmtYuan(o.ballFeeCents)} = ${fmtYuan(o.totalCents)}`
+  const remainder = o.totalCents - o.perPersonCents * n
+  const perSymbol = remainder === 0 ? '=' : '≈'
 
   const lines: SettlementFormulaLine[] = [
     { label: '场地费', formula: courtFormula },
@@ -135,7 +135,7 @@ export function buildSettlementFormula(o: SettlementFormulaInput): {
     {
       label: '人均',
       formula: n > 0
-        ? `${fmtYuan(o.totalCents)} ÷ ${n} 人 = ${fmtYuan(o.perPersonCents)}`
+        ? `${fmtYuan(o.totalCents)} ÷ ${n} 人 ${perSymbol} ${fmtYuan(o.perPersonCents)}`
         : '暂无参与人',
       emphasis: 'per',
     },
@@ -145,15 +145,15 @@ export function buildSettlementFormula(o: SettlementFormulaInput): {
   if (slotMinutes !== DEFAULT_SLOT_MINUTES) {
     notes.push('场地费按 2 小时单价折算时长，每片先折算到分再乘片数')
   }
-  const remainder = o.totalCents - o.perPersonCents * n
   if (o.hostAmountCents != null && o.hostAmountCents !== o.perPersonCents) {
-    notes.push(`尾差：房主应付 ${fmtYuan(o.hostAmountCents)} = ${fmtYuan(o.totalCents)} − ${Math.max(0, n - 1)} × ${fmtYuan(o.perPersonCents)}`)
+    // 兼容旧结算快照（旧口径：四舍五入，尾差归房主）
+    notes.push(`旧口径尾差：房主应付 ${fmtYuan(o.hostAmountCents)} = ${fmtYuan(o.totalCents)} − ${Math.max(0, n - 1)} × ${fmtYuan(o.perPersonCents)}`)
   } else if (remainder > 0) {
-    notes.push(`尾差 ${fmtYuan(remainder)} 由房主承担`)
+    notes.push(`人均向下取整到分：${n} 人合计 ${fmtYuan(o.perPersonCents * n)}，比总额少 ${fmtYuan(remainder)}`)
   } else if (remainder < 0) {
-    notes.push(`人均进位后合计多 ${fmtYuan(-remainder)}，由房主承担`)
+    notes.push(`旧口径四舍五入：${n} 人合计比总额多 ${fmtYuan(-remainder)}`)
   }
-  notes.push('金额以分为单位计算，人均四舍五入到分')
+  notes.push('金额以分为单位计算')
   return { lines, notes }
 }
 

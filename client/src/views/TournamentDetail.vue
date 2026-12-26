@@ -69,7 +69,7 @@
         <template v-if="settlement">
           <div class="settle-total">
             <span class="settle-amount">{{ fmtYuan(settlement.total_cents) }}</span>
-            <span class="settle-per">{{ settlement.participant_count }} 人平摊 · 人均 {{ fmtYuan(settlement.per_person_cents) }}</span>
+            <span class="settle-per">{{ settlement.participant_count }} 人平摊 · {{ settlementPerApprox ? '人均约' : '人均' }} {{ fmtYuan(settlement.per_person_cents) }}</span>
           </div>
           <div class="settle-lines">
             <div class="settle-line">
@@ -390,11 +390,12 @@
         </div>
         <div class="settle-preview" v-if="settlePreview">
           共 <b>{{ fmtYuan(settlePreview.totalCents) }}</b>（场地 {{ fmtYuan(settlePreview.courtFeeCents) }} + 球 {{ fmtYuan(settlePreview.ballFeeCents) }}<template v-if="settlePreview.extraFeeCents > 0"> + 额外 {{ fmtYuan(settlePreview.extraFeeCents) }}</template>），
-          {{ rosterCount }} 人平摊，人均 <b>{{ fmtYuan(settlePreview.perPersonCents) }}</b>
+          {{ rosterCount }} 人平摊，{{ settlePreviewApprox ? '人均约' : '人均' }} <b>{{ fmtYuan(settlePreview.perPersonCents) }}</b>
         </div>
         <p class="settle-hint">
           参与人数 = 开赛名单（含赛中退赛），共 {{ rosterCount }} 人；房主不参赛不摊。
-          额外费用同样计入总额平摊；除不尽的尾差计入房主那份。<template v-if="slotMinutes !== 120">本场时长 {{ slotMinutes / 60 }} 小时，场地费已按 2 小时单价折算。</template>
+          额外费用同样计入总额平摊；人均向下取整到分，除不尽时合计可能略少于总额。
+          <template v-if="slotMinutes !== 120">本场时长 {{ slotMinutes / 60 }} 小时，场地费已按 2 小时单价折算。</template>
         </p>
         <div class="settle-actions">
           <van-button type="primary" block round :loading="submitting" :disabled="submitting" @click="submitSettlement">确认结算</van-button>
@@ -581,6 +582,11 @@ const canAssignAllReferees = computed(() => {
 /* ---------------- 费用结算 ---------------- */
 // 结算快照随赛事详情一起返回（未结算为 null）
 const settlement = computed<any>(() => tournament.value?.settlement || null)
+// 人均向下取整后合计可能与总额差几分钱：页面显示「人均约」而不是精确等于
+const settlementPerApprox = computed(() => {
+  const s = settlement.value
+  return !!s && Number(s.total_cents) !== Number(s.per_person_cents) * Number(s.participant_count)
+})
 // 我在结算里的应付金额（不在开赛名单里 → null，不显示「你应付」）
 const mySettlementAmount = computed<number | null>(() => {
   const s = settlement.value
@@ -688,6 +694,10 @@ const settlePreview = computed(() => {
     extraFeeCents: settleExtraFeeCents.value,
     participantCount: n,
   })
+})
+const settlePreviewApprox = computed(() => {
+  const p = settlePreview.value
+  return !!p && p.totalCents !== p.perPersonCents * rosterCount.value
 })
 function openSettlementForm() {
   const t = tournament.value

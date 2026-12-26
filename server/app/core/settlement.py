@@ -8,9 +8,9 @@
 - **额外费用**：手动填写的项目（如「额外球费」8 元），按项列明金额，计入总额一起平摊。
 - **参与人**：开赛名单（`player_stats` 的全部行，**含赛中退赛**）。房主不参赛（不在名单里）
   就不摊；报名期取消报名的人没有名单行，也不算。
-- **取整**：金额以**分**为单位的整数计算，人均四舍五入到分。除不尽时尾差计入房主那份
-  （房主应付 = 总额 − 其他人 × 人均）；房主不在名单时各人就是人均，差额（≤ 人数−1 分）
-  由房主自己消化 —— 他是收款交费的人。
+- **取整**：金额以**分**为单位的整数计算，人均**向下取整**到分（如 14.28666 → 14.28），
+  所有人（含房主）都付同一个金额。除不尽的零头不摊，合计可能比总额少几分钱（< 人数 分），
+  页面与分享图用「约等于」表示。
 """
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -72,19 +72,12 @@ def calc_settlement(
         extras.append({"name": name, "amount_cents": cents})
     extra_fee = sum(f["amount_cents"] for f in extras)
     total = court_fee + ball_fee + extra_fee
-    per = round_half_up_div(total, n)
+    # 人均向下取整到分：所有人同价，合计可能比总额少几分钱（不再把尾差塞给房主）
+    per = total // n
     amounts = {uid: per for uid in ids}
     host_amount = None
     if creator_id is not None and creator_id in amounts:
-        # 尾差归房主：他应付 总额 − 其他人 × 人均，保证所有人加起来正好等于总额
-        host_amount = total - per * (n - 1)
-        if host_amount < 0:
-            # 极端边界（总额极小、人均不足 1 分时，四舍五入后的 per × (n-1) 会超过总额，
-            # 房主那份算出负数）—— 退到向下取整，保证没人应付负数、加起来仍等于总额
-            per = total // n
-            amounts = {uid: per for uid in ids}
-            host_amount = total - per * (n - 1)
-        amounts[creator_id] = host_amount
+        host_amount = per
     return {
         "court_fee_cents": court_fee,
         "ball_fee_cents": ball_fee,

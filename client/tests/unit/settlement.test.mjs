@@ -2,7 +2,7 @@
  * 费用结算前端预览计算的单测（`cd client && npm run test:unit`）。
  *
  * 重点钉住两件事：
- * 1. 与后端 server/app/core/settlement.py 同一套口径（每 2 小时单价、时长折算、四舍五入到分）；
+ * 1. 与后端 server/app/core/settlement.py 同一套口径（每 2 小时单价、时长折算、人均向下取整到分）；
  * 2. 金额用整数分计算，不出现 0.1+0.2 这类浮点尾巴。
  */
 import test from 'node:test'
@@ -19,7 +19,7 @@ test('默认单价与后端一致：场地 ¥80/片/2小时，球 ¥5/个', () =
   assert.equal(DEFAULT_SLOT_MINUTES, 120)
 })
 
-test('四舍五入到分（half up）', () => {
+test('场地费折算用的四舍五入到分（half up）', () => {
   assert.equal(roundHalfUpDiv(1, 2), 1)
   assert.equal(roundHalfUpDiv(5, 2), 3)
   assert.equal(roundHalfUpDiv(10000, 3), 3333)
@@ -56,14 +56,21 @@ test('预览：额外费用计入总额并参与人均', () => {
   })
 })
 
-test('预览：除不尽时人均向下舍到分（尾差由后端记在房主那份）', () => {
+test('预览：除不尽时人均向下取整到分，所有人同价', () => {
   const p = calcSettlementPreview({
     courtCount: 1, courtPriceCents: 10000, slotMinutes: 120,
     ballCount: 0, ballPriceCents: 500, participantCount: 3,
   })
   assert.equal(p?.totalCents, 10000)
   assert.equal(p?.perPersonCents, 3333)
-  // 极小总额：3 分 / 5 人，四舍五入会得到 1 分/人（4 人就是 4 分 > 总额），应退回向下取整
+  // ¥100 ÷ 7 = 14.2857… → 每人约 ¥14.28
+  const seven = calcSettlementPreview({
+    courtCount: 1, courtPriceCents: 10000, slotMinutes: 120,
+    ballCount: 0, ballPriceCents: 500, participantCount: 7,
+  })
+  assert.equal(seven?.perPersonCents, 1428)
+  assert.equal(seven?.perPersonCents * 7, 9996)
+  // 极小总额：3 分 / 5 人 → 人均 0 分，零头不摊
   const tiny = calcSettlementPreview({
     courtCount: 1, courtPriceCents: 3, slotMinutes: 120,
     ballCount: 0, ballPriceCents: 500, participantCount: 5,
@@ -113,7 +120,7 @@ test('分享图计算过程：场地费 + 球费 → 总费用 → 人均', () =
   assert.equal(lines[1].formula, '10 个 × ¥5.00/个 = ¥50.00')
   assert.equal(lines[2].formula, '¥160.00 + ¥50.00 = ¥210.00')
   assert.equal(lines[3].formula, '¥210.00 ÷ 8 人 = ¥26.25')
-  assert.deepEqual(notes, ['金额以分为单位计算，人均四舍五入到分'])
+  assert.deepEqual(notes, ['金额以分为单位计算'])
 })
 
 test('分享图计算过程：时长不是 2 小时时写明折算比例', () => {
@@ -129,33 +136,34 @@ test('分享图计算过程：时长不是 2 小时时写明折算比例', () =>
   assert.equal(formatDurationLabel(120), '2 小时')
 })
 
-test('分享图计算过程：除不尽时写明房主应付/尾差', () => {
-  // 房主在名单里：房主应付 = 总额 − 其他人 × 人均
-  const inList = buildSettlementFormula({
+test('分享图计算过程：除不尽时用约等于并说明合计少于总额', () => {
+  const floor = buildSettlementFormula({
+    courtCount: 1, courtPriceCents: 10000, slotMinutes: 120,
+    ballCount: 0, ballPriceCents: 500,
+    courtFeeCents: 10000, ballFeeCents: 0, totalCents: 10000,
+    perPersonCents: 3333, hostAmountCents: 3333, participantCount: 3,
+  })
+  assert.equal(floor.lines[3].formula, '¥100.00 ÷ 3 人 ≈ ¥33.33')
+  assert.equal(floor.notes[0], '人均向下取整到分：3 人合计 ¥99.99，比总额少 ¥0.01')
+  assert.equal(floor.notes[1], '金额以分为单位计算')
+})
+
+test('分享图计算过程：兼容旧快照的尾差说明', () => {
+  const legacyHost = buildSettlementFormula({
     courtCount: 1, courtPriceCents: 10000, slotMinutes: 120,
     ballCount: 0, ballPriceCents: 500,
     courtFeeCents: 10000, ballFeeCents: 0, totalCents: 10000,
     perPersonCents: 3333, hostAmountCents: 3334, participantCount: 3,
   })
-  assert.equal(inList.notes[0], '尾差：房主应付 ¥33.34 = ¥100.00 − 2 × ¥33.33')
+  assert.equal(legacyHost.notes[0], '旧口径尾差：房主应付 ¥33.34 = ¥100.00 − 2 × ¥33.33')
 
-  // 房主不参赛：各人按人均收，尾差由房主自己消化
-  const notInList = buildSettlementFormula({
-    courtCount: 1, courtPriceCents: 10000, slotMinutes: 120,
-    ballCount: 0, ballPriceCents: 500,
-    courtFeeCents: 10000, ballFeeCents: 0, totalCents: 10000,
-    perPersonCents: 3333, hostAmountCents: null, participantCount: 3,
-  })
-  assert.equal(notInList.notes[0], '尾差 ¥0.01 由房主承担')
-
-  // 四舍五入后人均合计比总额多 1 分：多出的部分同样由房主承担
-  const over = buildSettlementFormula({
+  const legacyOver = buildSettlementFormula({
     courtCount: 1, courtPriceCents: 500, slotMinutes: 120,
     ballCount: 0, ballPriceCents: 500,
     courtFeeCents: 500, ballFeeCents: 0, totalCents: 500,
     perPersonCents: 167, hostAmountCents: null, participantCount: 3,
   })
-  assert.equal(over.notes[0], '人均进位后合计多 ¥0.01，由房主承担')
+  assert.equal(legacyOver.notes[0], '旧口径四舍五入：3 人合计比总额多 ¥0.01')
 })
 
 test('分享图计算过程：额外费用逐项列出并计入总额', () => {

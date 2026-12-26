@@ -164,7 +164,7 @@ class TournamentSettlement(Base):
     ball_fee_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     total_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     per_person_cents: Mapped[int] = mapped_column(Integer, nullable=False)
-    # 房主在开赛名单里时他应付的金额（含四舍五入尾差）；房主不参赛时为 NULL
+    # 房主在开赛名单里时他应付的金额（与其他人相同，人均向下取整）；房主不参赛时为 NULL
     host_amount_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     participant_count: Mapped[int] = mapped_column(Integer, nullable=False)
     # 参与人快照：[{"user_id": 1, "username": "张三", "amount_cents": 3000}, ...]
