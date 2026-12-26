@@ -73,7 +73,7 @@
           </div>
           <div class="settle-lines">
             <div class="settle-line">
-              <span>场地 {{ settlement.court_count }} 片 × {{ fmtYuan(settlement.court_price_cents) }}<template v-if="settlement.slot_minutes !== 120">（{{ settlement.slot_minutes / 60 }} 小时）</template></span>
+              <span>场地 {{ settlement.court_count }} 片 × {{ fmtYuan(settlement.court_price_cents) }}/片/小时 × {{ formatDurationLabel(settlement.slot_minutes) }}</span>
               <span>{{ fmtYuan(settlement.court_fee_cents) }}</span>
             </div>
             <div class="settle-line">
@@ -341,7 +341,7 @@
           </van-field>
         </van-cell-group>
         <p class="settle-hint">
-          填写后立即按「场地 {{ defaultCourtCount }} 片 × {{ fmtYuan(tournament?.court_price_cents ?? DEFAULT_COURT_PRICE_CENTS) }}
+          填写后立即按「场地 {{ defaultCourtCount }} 片 × {{ fmtYuan(tournament?.court_price_cents ?? DEFAULT_COURT_PRICE_CENTS) }}/片/小时 × {{ formatDurationLabel(slotMinutes) }}
           + 球数 × {{ fmtYuan(tournament?.ball_price_cents ?? DEFAULT_BALL_PRICE_CENTS) }}」均摊并通知参与人；
           留空则结束后在详情页「费用结算」里填写。
         </p>
@@ -362,8 +362,8 @@
           <van-field v-model="settleForm.court_count" label="场地数" type="digit" placeholder="1">
             <template #extra><span class="settle-unit">片</span></template>
           </van-field>
-          <van-field v-model="settleForm.court_price" label="场地单价" type="number" placeholder="80">
-            <template #extra><span class="settle-unit">元/片/2小时</span></template>
+          <van-field v-model="settleForm.court_price" label="场地单价" type="number" placeholder="40">
+            <template #extra><span class="settle-unit">元/片/1小时</span></template>
           </van-field>
           <van-field v-model="settleForm.ball_count" label="使用球数" type="digit" placeholder="0">
             <template #extra><span class="settle-unit">个</span></template>
@@ -395,7 +395,7 @@
         <p class="settle-hint">
           参与人数 = 开赛名单（含赛中退赛），共 {{ rosterCount }} 人；房主不参赛不摊。
           额外费用同样计入总额平摊；人均向下取整到分，除不尽时合计可能略少于总额。
-          <template v-if="slotMinutes !== 120">本场时长 {{ slotMinutes / 60 }} 小时，场地费已按 2 小时单价折算。</template>
+          本场时长 {{ formatDurationLabel(slotMinutes) }}，场地费按「片数 × 单价/小时 × 时长」自动计算。
         </p>
         <div class="settle-actions">
           <van-button type="primary" block round :loading="submitting" :disabled="submitting" @click="submitSettlement">确认结算</van-button>
@@ -457,7 +457,7 @@ import { showToast, showConfirmDialog, showLoadingToast, showFailToast } from 'v
 import { useCostNotify } from '@/composables/useCostNotify'
 import {
   DEFAULT_COURT_PRICE_CENTS, DEFAULT_BALL_PRICE_CENTS,
-  calcSettlementPreview, fmtYuan, slotMinutesOf, yuanToCents,
+  calcSettlementPreview, fmtYuan, slotMinutesOf, yuanToCents, formatDurationLabel,
 } from '@/utils/settlement'
 
 const route = useRoute()
@@ -595,7 +595,7 @@ const mySettlementAmount = computed<number | null>(() => {
   const mine = (s.participants || []).find((p: any) => p.user_id === uid)
   return mine ? mine.amount_cents : null
 })
-// 本场时长（分钟，按一片场地的时间段算；不是 2 小时时场地费按时长折算）
+// 本场时长（分钟，按一片场地的时间段算；场地费按每小时单价 × 时长自动计算）
 const slotMinutes = computed(() => slotMinutesOf(tournament.value?.courts || []))
 // 默认片数 = 赛事登记的场地数（没登记场地行按 1 片）
 const defaultCourtCount = computed(() => (tournament.value?.courts?.length || 0) || 1)
@@ -616,7 +616,7 @@ function makeExtraFeeDraft(name = '', amount = ''): ExtraFeeDraft {
 }
 const settleForm = reactive({
   court_count: '1',
-  court_price: '80',
+  court_price: '40',
   ball_count: '',
   ball_price: '5',
   extra_fees: [] as ExtraFeeDraft[],

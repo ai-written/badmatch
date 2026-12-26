@@ -361,23 +361,48 @@ async def run_startup_migrations(conn: AsyncConnection) -> None:
                 )
             )
 
-    # 费用单价（分）：场地 ¥80/片/2小时、球 ¥5/个。老赛事回填默认值（它们从没填过，
+    # 费用单价（分）：场地 ¥40/片/小时、球 ¥5/个。老赛事回填默认值（它们从没填过，
     # 默认值就是产品口径；之后在结算时仍可临时改）。新表 tournament_settlements 由
     # create_all 建，不需要在这里补。
+    #
+    # 场地单价原先存的是「每 2 小时」，现在改成「每 1 小时」：老数据必须一次性折半
+    # （4000→2000、8000→4000），否则历史赛事按新公式算场地费会翻倍。用
+    # schema_migrations 标记保证只转换一次；新加列 / 新库里的值本来就是新口径，不转换。
     if await _table_exists(conn, "tournaments"):
-        if not await _column_exists(conn, "tournaments", "court_price_cents"):
+        had_court_price_column = await _column_exists(conn, "tournaments", "court_price_cents")
+        if not had_court_price_column:
             logger.info("migration: adding tournaments.court_price_cents column")
             await conn.execute(
                 text(
                     "ALTER TABLE tournaments "
-                    "ADD COLUMN court_price_cents INTEGER NOT NULL DEFAULT 8000"
+                    "ADD COLUMN court_price_cents INTEGER NOT NULL DEFAULT 4000"
                 )
             )
+        if not await _migration_applied(conn, "court_price_cents_per_hour"):
+            if had_court_price_column:
+                logger.info("migration: converting court_price_cents from per-2h to per-hour")
+                await conn.execute(
+                    text(
+                        "UPDATE tournaments "
+                        "SET court_price_cents = (court_price_cents + 1) / 2"
+                    )
+                )
+            if (
+                await _table_exists(conn, "tournament_settlements")
+                and await _column_exists(conn, "tournament_settlements", "court_price_cents")
+            ):
+                await conn.execute(
+                    text(
+                        "UPDATE tournament_settlements "
+                        "SET court_price_cents = (court_price_cents + 1) / 2"
+                    )
+                )
+            await _mark_migration(conn, "court_price_cents_per_hour")
         # 已有库的列默认值也同步到新默认（只改默认，不动已存下来的价格）
         await conn.execute(
             text(
                 "ALTER TABLE tournaments "
-                "ALTER COLUMN court_price_cents SET DEFAULT 8000"
+                "ALTER COLUMN court_price_cents SET DEFAULT 4000"
             )
         )
         if not await _column_exists(conn, "tournaments", "ball_price_cents"):

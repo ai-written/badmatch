@@ -1,8 +1,9 @@
 """赛事费用结算的计算口径（纯函数，不碰库，便于单测）。
 
 口径（与用户确认过）：
-- **场地费**：每片场地按「每 2 小时单价」计。时间段总时长不是 2 小时时按 时长/2 折算
-  （如 19:00~22:00 共 180 分钟 = 1.5 倍单价）；没登记时间段的老赛事按 2 小时（120 分钟）。
+- **场地费**：每片场地按「每小时单价」计，乘以赛事时长（小时）：片数 × 每小时单价 × 时长。
+  时长不是整小时时按分钟折算（如 90 分钟 = 1.5 小时），每片先折算到分再乘片数；
+  没登记时间段的老赛事按 2 小时（120 分钟）。
   片数默认取赛事登记的场地数，结算时房主可改（订了 3 片只用了 2 片）。
 - **球费**：使用球数 × 每球单价。
 - **额外费用**：手动填写的项目（如「额外球费」8 元），按项列明金额，计入总额一起平摊。
@@ -14,9 +15,10 @@
 """
 from decimal import Decimal, ROUND_HALF_UP
 
-DEFAULT_COURT_PRICE_CENTS = 8000  # ¥80 / 片 / 2 小时
+DEFAULT_COURT_PRICE_CENTS = 4000  # ¥40 / 片 / 小时
 DEFAULT_BALL_PRICE_CENTS = 500    # ¥5 / 个
 DEFAULT_SLOT_MINUTES = 120        # 2 小时
+COURT_PRICE_UNIT_MINUTES = 60     # 场地单价按每小时计
 
 
 def round_half_up_div(num: int, den: int) -> int:
@@ -31,11 +33,11 @@ def round_half_up_div(num: int, den: int) -> int:
 
 
 def calc_court_fee_cents(court_count: int, court_price_cents: int, slot_minutes: int) -> int:
-    """场地费 = 片数 × 每片费用；每片费用 = 每 2 小时单价 × (时长分钟 / 120)，到分取整。"""
+    """场地费 = 片数 × 每片费用；每片费用 = 每小时单价 × (时长分钟 / 60)，到分取整。"""
     if court_count <= 0 or court_price_cents <= 0:
         return 0
     minutes = max(0, int(slot_minutes or DEFAULT_SLOT_MINUTES))
-    per_court = round_half_up_div(court_price_cents * minutes, 120)
+    per_court = round_half_up_div(court_price_cents * minutes, COURT_PRICE_UNIT_MINUTES)
     return per_court * int(court_count)
 
 

@@ -90,8 +90,8 @@
         <van-field v-model.number="form.max_participants" label="最大人数" type="digit" :placeholder="maxParticipantsPlaceholder" required :rules="[{ required: true, message: '请输入最大人数' }]" @blur="() => fetchOptions({ preserveTotal: isEdit })" />
         <van-field v-model.number="form.points_to_win" label="计分制" type="digit" placeholder="11" />
         <!-- 费用单价：创建/编辑时填写，开赛后锁定；结束时按「使用球数」结算（见详情页费用结算卡片） -->
-        <van-field v-model="form.court_price" label="场地费" type="number" placeholder="80">
-          <template #extra><span class="unit-hint">元 / 片 / 2小时</span></template>
+        <van-field v-model="form.court_price" label="场地费" type="number" placeholder="40">
+          <template #extra><span class="unit-hint">元 / 片 / 1小时</span></template>
         </van-field>
         <van-field v-model="form.ball_price" label="球费" type="number" placeholder="5">
           <template #extra><span class="unit-hint">元 / 个</span></template>
@@ -276,8 +276,8 @@ const form = reactive({
   end_date: '',
   max_participants: 8,
   points_to_win: 11,
-  // 费用单价（元）：场地每片每 2 小时、球每个。默认 80 / 5，提交时换算成分
-  court_price: '80',
+  // 费用单价（元）：场地每片每 1 小时、球每个。默认 40 / 5，提交时换算成分
+  court_price: '40',
   ball_price: '5',
   total_matches: null as number | null,
   enable_scheduled_registration: false,
@@ -614,7 +614,7 @@ function buildPayload(title: string, start: string, end: string) {
     max_participants: Number(form.max_participants) || 0,
     total_matches: form.total_matches,
     points_to_win: Number(form.points_to_win) || 11,
-    // 费用单价：元 → 分（空值回落默认 ¥80 / ¥5）
+    // 费用单价：元 → 分（空值回落默认 ¥40 / ¥5）
     court_price_cents: yuanToCents(form.court_price, DEFAULT_COURT_PRICE_CENTS),
     ball_price_cents: yuanToCents(form.ball_price, DEFAULT_BALL_PRICE_CENTS),
     enable_scheduled_registration: form.enable_scheduled_registration,
@@ -717,7 +717,7 @@ async function initEdit() {
   form.max_participants = t.max_participants
   form.points_to_win = t.points_to_win || 11
   form.total_matches = t.total_matches ?? null
-  // 费用单价：库里存分，表单填元（老数据缺省 8000 / 500，与后端默认一致）
+  // 费用单价：库里存分，表单填元（老数据缺省 4000 / 500，与后端默认一致）
   form.court_price = String((t.court_price_cents ?? DEFAULT_COURT_PRICE_CENTS) / 100)
   form.ball_price = String((t.ball_price_cents ?? DEFAULT_BALL_PRICE_CENTS) / 100)
 

@@ -8,9 +8,10 @@
  * 金额一律用「分」的整数传递与计算，不用浮点。
  */
 
-export const DEFAULT_COURT_PRICE_CENTS = 8000  // ¥80 / 片 / 2 小时
+export const DEFAULT_COURT_PRICE_CENTS = 4000  // ¥40 / 片 / 小时
 export const DEFAULT_BALL_PRICE_CENTS = 500    // ¥5 / 个
-export const DEFAULT_SLOT_MINUTES = 120        // 2 小时
+export const DEFAULT_SLOT_MINUTES = 120        // 未登记时间段的老赛事按 2 小时
+export const COURT_PRICE_UNIT_MINUTES = 60     // 场地单价按每小时计
 
 /** 非负整数四舍五入除法（0.5 进位），与后端 round_half_up_div 一致 */
 export function roundHalfUpDiv(num: number, den: number): number {
@@ -18,11 +19,11 @@ export function roundHalfUpDiv(num: number, den: number): number {
   return Math.floor((num * 2 + den) / (2 * den))
 }
 
-/** 场地费（分）= 片数 × 每片费用；每片 = 每 2 小时单价 × 时长/120，到分取整 */
+/** 场地费（分）= 片数 × 每片费用；每片 = 每小时单价 × 时长/60，到分取整 */
 export function calcCourtFeeCents(courtCount: number, courtPriceCents: number, slotMinutes: number): number {
   if (courtCount <= 0 || courtPriceCents <= 0) return 0
   const minutes = Math.max(0, Math.round(slotMinutes || DEFAULT_SLOT_MINUTES))
-  return roundHalfUpDiv(courtPriceCents * minutes, 120) * Math.floor(courtCount)
+  return roundHalfUpDiv(courtPriceCents * minutes, COURT_PRICE_UNIT_MINUTES) * Math.floor(courtCount)
 }
 
 export interface SettlementPreviewInput {
@@ -108,9 +109,10 @@ export function buildSettlementFormula(o: SettlementFormulaInput): {
 } {
   const n = Math.max(0, Math.floor(o.participantCount || 0))
   const slotMinutes = o.slotMinutes || DEFAULT_SLOT_MINUTES
-  const courtFormula = slotMinutes === DEFAULT_SLOT_MINUTES
-    ? `${o.courtCount} 片 × ${fmtYuan(o.courtPriceCents)}/片/2小时 = ${fmtYuan(o.courtFeeCents)}`
-    : `${o.courtCount} 片 × ${fmtYuan(o.courtPriceCents)} × (${formatDurationLabel(slotMinutes)} ÷ 2 小时) = ${fmtYuan(o.courtFeeCents)}`
+  const hourFactor = slotMinutes % 60 === 0
+    ? `${slotMinutes / 60} 小时`
+    : `(${slotMinutes} 分钟 ÷ 60 分钟)`
+  const courtFormula = `${o.courtCount} 片 × ${fmtYuan(o.courtPriceCents)}/片/小时 × ${hourFactor} = ${fmtYuan(o.courtFeeCents)}`
 
   const extraFees = o.extraFees || []
   const extraTotal = extraFees.reduce((sum, f) => sum + Math.max(0, Math.floor(f.amountCents || 0)), 0)
@@ -142,8 +144,8 @@ export function buildSettlementFormula(o: SettlementFormulaInput): {
   ]
 
   const notes: string[] = []
-  if (slotMinutes !== DEFAULT_SLOT_MINUTES) {
-    notes.push('场地费按 2 小时单价折算时长，每片先折算到分再乘片数')
+  if (slotMinutes % 60 !== 0) {
+    notes.push('场地费按小时单价折算时长，每片先折算到分再乘片数')
   }
   if (o.hostAmountCents != null && o.hostAmountCents !== o.perPersonCents) {
     // 兼容旧结算快照（旧口径：四舍五入，尾差归房主）

@@ -56,11 +56,11 @@ class Tournament(Base):
     end_date: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     max_participants: Mapped[int] = mapped_column(Integer, nullable=False)
     # 费用单价（单位：**分**，避免浮点误差）：创建/编辑时填写，开赛后锁定。
-    #   court_price_cents = 每片场地每 2 小时的单价（默认 ¥80）
+    #   court_price_cents = 每片场地每 1 小时的单价（默认 ¥40）
     #   ball_price_cents  = 每个球的单价（默认 ¥5）
     # 结算时（结束后）可临时覆盖，实际用的数值另存在 tournament_settlements 快照里。
     court_price_cents: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=8000, server_default="8000"
+        Integer, nullable=False, default=4000, server_default="4000"
     )
     ball_price_cents: Mapped[int] = mapped_column(
         Integer, nullable=False, default=500, server_default="500"
@@ -152,6 +152,7 @@ class TournamentSettlement(Base):
     )
     # 计算参数快照（结算时可临时改，不必回写 tournaments 的单价）
     court_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 场地单价快照：每片场地每 1 小时的价格（分）；按赛事时长自动乘
     court_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     slot_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=120)
     ball_count: Mapped[int] = mapped_column(Integer, nullable=False)
